@@ -1,0 +1,17 @@
+[Unit]
+Description=TRIPOLY Employee Management FastAPI Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=tripoly
+Group=tripoly
+WorkingDirectory=/opt/tripoly
+EnvironmentFile=/opt/tripoly/.env
+ExecStart=/opt/tripoly/venv/bin/uvicorn server.main:get_asgi_app --factory --host 127.0.0.1 --port 8000 --workers 2
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
