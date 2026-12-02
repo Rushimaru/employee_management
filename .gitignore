@@ -1,0 +1,10 @@
+node_modules/
+dist/
+dist-electron/
+downloads/
+*.bundle.cjs
+.env
+*.log
+tripoly_server_data/
+__pycache__/
+*.pyc

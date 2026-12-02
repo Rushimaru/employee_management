@@ -1,0 +1,65 @@
+{
+  "name": "tripoly-admin",
+  "version": "2.0.0",
+  "description": "TRIPOLY Studio Admin Dashboard Desktop App (Electron + React)",
+  "author": "TRIPOLY Studio",
+  "main": "electron/main.js",
+  "scripts": {
+    "dev:renderer": "vite",
+    "dev:electron": "wait-on http://localhost:5174 && cross-env VITE_DEV_SERVER_URL=http://localhost:5174 electron .",
+    "dev": "concurrently -k \"npm run dev:renderer\" \"npm run dev:electron\"",
+    "build:renderer": "vite build",
+    "build:electron": "esbuild electron/excelExport.js --bundle --platform=node --format=cjs --outfile=electron/excelExport.bundle.cjs",
+    "start": "npm run build:renderer && npm run build:electron && electron .",
+    "dist": "npm run build:renderer && npm run build:electron && electron-builder --win"
+  },
+  "build": {
+    "appId": "com.tripolystudio.admin",
+    "productName": "TRIPOLY Admin",
+    "directories": {
+      "output": "dist-electron"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "assets/**/*",
+      "package.json",
+      "!node_modules/**/*"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        },
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ],
+      "icon": "assets/tripoly_brand_v2.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "TRIPOLY_Admin_Setup_${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "TRIPOLY_Admin_Portable_${version}.${ext}"
+    }
+  },
+  "dependencies": {
+    "exceljs": "^4.4.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.2",
+    "cross-env": "^7.0.3",
+    "electron": "^33.3.1",
+    "electron-builder": "^25.1.8",
+    "vite": "^6.0.11",
+    "wait-on": "^8.0.2"
+  }
+}

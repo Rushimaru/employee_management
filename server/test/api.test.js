@@ -1,0 +1,211 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { after, before, describe, it } from 'node:test';
+import { createApp } from '../src/app.js';
+import { InMemoryMongoDatabase } from '../src/db.js';
+import { TripolyService } from '../src/service.js';
+
+describe('TRIPOLY Express API end-to-end', () => {
+  let server;
+  let baseUrl;
+  let tmpDir;
+  let adminToken;
+  let employeeId;
+  let claimSecret;
+  let deviceToken;
+
+  before(async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tripoly-server-test-'));
+    const db = new InMemoryMongoDatabase();
+    const service = new TripolyService(db, tmpDir, 'test-secret-key');
+    await service.init();
+    const app = createApp(service);
+    await new Promise((resolve) => {
+      server = app.listen(0, '127.0.0.1', () => {
+        const addr = server.address();
+        baseUrl = `http://127.0.0.1:${addr.port}`;
+        resolve();
+      });
+    });
+  });
+
+  after(async () => {
+    if (server) {
+      await new Promise((resolve) => server.close(resolve));
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('health & admin setup / login', async () => {
+    const h1 = await fetch(`${baseUrl}/health`).then((r) => r.json());
+    assert.equal(h1.status, 'ok');
+    assert.equal(h1.admin_configured, false);
+
+    const setupRes = await fetch(`${baseUrl}/api/admin/setup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'AdminPassword123' }),
+    });
+    assert.equal(setupRes.status, 200);
+    const setupData = await setupRes.json();
+    assert.ok(setupData.token);
+
+    const loginRes = await fetch(`${baseUrl}/api/admin/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: 'AdminPassword123' }),
+    });
+    assert.equal(loginRes.status, 200);
+    adminToken = (await loginRes.json()).token;
+
+    const h2 = await fetch(`${baseUrl}/health`).then((r) => r.json());
+    assert.equal(h2.admin_configured, true);
+  });
+
+  it('employee enrollment, admin approval, and device token claim', async () => {
+    const enrollRes = await fetch(`${baseUrl}/api/employee/enroll`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'Rahul Patel',
+        role: '3D Visualizer – Exterior',
+        pc_id: 'PC-AABBCCDDEEFF',
+        hostname: 'WS-01',
+        ip: '192.168.1.50',
+      }),
+    });
+    assert.equal(enrollRes.status, 200);
+    const enrolled = await enrollRes.json();
+    assert.equal(enrolled.approval_status, 'pending');
+    employeeId = enrolled.employee_id;
+    claimSecret = enrolled.claim_secret;
+
+    const approveRes = await fetch(`${baseUrl}/api/admin/requests/${employeeId}/approve`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({}),
+    });
+    assert.equal(approveRes.status, 200);
+    const approved = await approveRes.json();
+    assert.equal(approved.approval_status, 'approved');
+
+    const statusRes = await fetch(
+      `${baseUrl}/api/employee/status?pc_id=PC-AABBCCDDEEFF&claim_secret=${encodeURIComponent(claimSecret)}`
+    );
+    assert.equal(statusRes.status, 200);
+    const st = await statusRes.json();
+    assert.equal(st.approval_status, 'approved');
+    assert.ok(st.device_token);
+    deviceToken = st.device_token;
+
+    // Subsequent status call should not leak device_token again
+    const st2 = await fetch(
+      `${baseUrl}/api/employee/status?pc_id=PC-AABBCCDDEEFF&claim_secret=${encodeURIComponent(claimSecret)}`
+    ).then((r) => r.json());
+    assert.equal(st2.device_token, undefined);
+  });
+
+  it('policy update, batch sync, screenshot upload, and admin export bundle', async () => {
+    const polRes = await fetch(`${baseUrl}/api/admin/policy`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({
+        idle_threshold_seconds: 45,
+        screenshot_interval_minutes: 5,
+        pause_screenshots_when_idle: true,
+        shift_cutoff_time: '19:30',
+      }),
+    });
+    assert.equal(polRes.status, 200);
+
+    const syncRes = await fetch(`${baseUrl}/api/employee/sync`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${deviceToken}`,
+      },
+      body: JSON.stringify({
+        ip: '192.168.1.51',
+        sessions: [
+          {
+            session_id: 'sess-1',
+            work_date: '2026-12-02',
+            pc_id: 'PC-AABBCCDDEEFF',
+            ip: '192.168.1.51',
+            login_at: '2026-12-02T09:00:00',
+            last_seen_at: '2026-12-02T18:00:00',
+            logout_at: '2026-12-02T18:00:00',
+            logout_reason: 'shutdown',
+            active_seconds: 28800,
+            idle_seconds: 600,
+          },
+        ],
+        activity_daily: [
+          {
+            work_date: '2026-12-02',
+            active_seconds: 28800,
+            idle_seconds: 600,
+          },
+        ],
+        work_records: [
+          {
+            work_date: '2026-12-02',
+            project: 'Villa Render',
+            office_in: '09:00 AM',
+            desktop_in: '09:05 AM',
+            system_out: '06:00 PM',
+            status: 'Completed',
+            task: 'Final exterior lighting',
+          },
+        ],
+      }),
+    });
+    assert.equal(syncRes.status, 200);
+    const syncData = await syncRes.json();
+    assert.equal(syncData.ok, true);
+    assert.equal(syncData.policy.idle_threshold_seconds, 45);
+
+    // Screenshot upload
+    const form = new FormData();
+    form.append('screenshot_id', 'shot-1');
+    form.append('work_date', '2026-12-02');
+    form.append('project', 'Villa Render');
+    form.append('source', 'auto');
+    form.append('captured_at', '2026-12-02T14:30:00');
+    form.append('file', new Blob([Buffer.from('fake-jpeg-bytes')], { type: 'image/jpeg' }), '2026-12-02_14-30-00.jpg');
+
+    const upRes = await fetch(`${baseUrl}/api/employee/screenshots/upload`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${deviceToken}` },
+      body: form,
+    });
+    assert.equal(upRes.status, 200);
+    const shotDoc = await upRes.json();
+    assert.equal(shotDoc.rel_path, 'screenshot/Rahul_Patel/2026-12-02_14-30-00.jpg');
+
+    // Fetch image as admin
+    const imgRes = await fetch(`${baseUrl}/api/admin/screenshots/shot-1/image`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(imgRes.status, 200);
+    const imgBuf = Buffer.from(await imgRes.arrayBuffer());
+    assert.equal(imgBuf.toString(), 'fake-jpeg-bytes');
+
+    // Export bundle
+    const bundle = await fetch(`${baseUrl}/api/admin/export-bundle`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    }).then((r) => r.json());
+    assert.equal(bundle.employees.length, 1);
+    assert.equal(bundle.sessions.length, 1);
+    assert.equal(bundle.work_records.length, 1);
+    assert.equal(bundle.screenshots.length, 1);
+  });
+});

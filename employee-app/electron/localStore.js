@@ -1,0 +1,278 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const { DEFAULT_POLICY, DEFAULT_SERVER_URL, nowIsoSeconds } = require('./constants');
+
+function readJsonSafe(filePath, fallback) {
+  try {
+    if (fs.existsSync(filePath)) {
+      return { ...fallback, ...JSON.parse(fs.readFileSync(filePath, 'utf8')) };
+    }
+  } catch {
+    // Corrupted JSON falls back cleanly
+  }
+  return structuredClone(fallback);
+}
+
+function writeJsonAtomic(filePath, data) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
+  fs.renameSync(tmp, filePath);
+}
+
+class LocalEmployeeStore {
+  constructor(appDataDir) {
+    this.baseDir = appDataDir;
+    fs.mkdirSync(this.baseDir, { recursive: true });
+
+    this.settingsPath = path.join(this.baseDir, 'client_settings.json');
+    this.profilePath = path.join(this.baseDir, 'device_profile.json');
+    this.storePath = path.join(this.baseDir, 'local_store.json');
+
+    this.state = readJsonSafe(this.storePath, {
+      cached_policy: { ...DEFAULT_POLICY },
+      sessions: [],
+      activity_daily: {},
+      work_records: [],
+      screenshots: [],
+      sync_queue: [],
+    });
+  }
+
+  _persist() {
+    writeJsonAtomic(this.storePath, this.state);
+  }
+
+  loadSettings() {
+    return readJsonSafe(this.settingsPath, {
+      server_url: DEFAULT_SERVER_URL,
+      auto_start: true,
+      excel_output_dir: path.join(this.baseDir, 'excel'),
+    });
+  }
+
+  saveSettings(settings) {
+    const merged = { ...this.loadSettings(), ...settings };
+    writeJsonAtomic(this.settingsPath, merged);
+    return merged;
+  }
+
+  loadProfile() {
+    return readJsonSafe(this.profilePath, {
+      employee_id: '',
+      name: '',
+      role: '',
+      pc_id: '',
+      hostname: '',
+      last_ip: '',
+      approval_status: 'unregistered',
+      device_token: '',
+      claim_secret: '',
+    });
+  }
+
+  saveProfile(profile) {
+    const merged = { ...this.loadProfile(), ...profile };
+    writeJsonAtomic(this.profilePath, merged);
+    return merged;
+  }
+
+  getCachedPolicy() {
+    return { ...DEFAULT_POLICY, ...(this.state.cached_policy || {}) };
+  }
+
+  setCachedPolicy(policy) {
+    this.state.cached_policy = { ...DEFAULT_POLICY, ...(policy || {}) };
+    this._persist();
+    return this.state.cached_policy;
+  }
+
+  enqueue(entityType, payload) {
+    const exists = this.state.sync_queue.find(
+      (q) => q.entity_type === entityType && q.key === (payload.session_id || payload.record_id || payload.screenshot_id || payload.work_date)
+    );
+    const key = payload.session_id || payload.record_id || payload.screenshot_id || payload.work_date;
+    if (exists) {
+      exists.payload = payload;
+      exists.updated_at = nowIsoSeconds();
+    } else {
+      this.state.sync_queue.push({
+        id: `${entityType}:${key}`,
+        entity_type: entityType,
+        key,
+        payload,
+        updated_at: nowIsoSeconds(),
+      });
+    }
+  }
+
+  getPendingQueueCount() {
+    return this.state.sync_queue.length;
+  }
+
+  recoverUnclosedSessions(employeeId) {
+    let recovered = 0;
+    for (const sess of this.state.sessions) {
+      if (sess.employee_id === employeeId && !sess.logout_at) {
+        sess.logout_at = sess.last_seen_at || nowIsoSeconds();
+        sess.logout_reason = 'recovered_power_loss';
+        sess.sync_status = 'pending';
+        this.enqueue('session', sess);
+        recovered += 1;
+      }
+    }
+    if (recovered > 0) {
+      this._persist();
+    }
+    return recovered;
+  }
+
+  upsertSession(sess, { enqueueSync = true, persist = true } = {}) {
+    const idx = this.state.sessions.findIndex((s) => s.session_id === sess.session_id);
+    const record = { ...sess, sync_status: enqueueSync ? 'pending' : (sess.sync_status || 'synced') };
+    if (idx >= 0) {
+      this.state.sessions[idx] = record;
+    } else {
+      this.state.sessions.unshift(record);
+    }
+    if (enqueueSync) {
+      this.enqueue('session', record);
+    }
+    if (persist) {
+      this._persist();
+    }
+    return record;
+  }
+
+  listSessions(employeeId, limit = 100) {
+    return this.state.sessions
+      .filter((s) => s.employee_id === employeeId)
+      .slice(0, limit);
+  }
+
+  getActivityDaily(employeeId, workDate) {
+    const key = `${employeeId}|${workDate}`;
+    return this.state.activity_daily[key] || {
+      employee_id: employeeId,
+      work_date: workDate,
+      active_seconds: 0,
+      idle_seconds: 0,
+      updated_at: nowIsoSeconds(),
+    };
+  }
+
+  upsertActivityDaily(act, { enqueueSync = true, persist = true } = {}) {
+    const key = `${act.employee_id}|${act.work_date}`;
+    const record = { ...act, updated_at: act.updated_at || nowIsoSeconds() };
+    this.state.activity_daily[key] = record;
+    if (enqueueSync) {
+      this.enqueue('activity_daily', record);
+    }
+    if (persist) {
+      this._persist();
+    }
+    return record;
+  }
+
+  getWorkRecord(employeeId, workDate) {
+    return (
+      this.state.work_records.find((r) => r.employee_id === employeeId && r.work_date === workDate) ||
+      null
+    );
+  }
+
+  upsertWorkRecord(rec, { enqueueSync = true } = {}) {
+    const idx = this.state.work_records.findIndex(
+      (r) => r.employee_id === rec.employee_id && r.work_date === rec.work_date
+    );
+    const record = { ...rec, updated_at: rec.updated_at || nowIsoSeconds() };
+    if (idx >= 0) {
+      this.state.work_records[idx] = record;
+    } else {
+      this.state.work_records.unshift(record);
+    }
+    this.state.work_records.sort((a, b) => String(b.work_date).localeCompare(String(a.work_date)));
+    if (enqueueSync) {
+      this.enqueue('work_record', record);
+    }
+    this._persist();
+    return record;
+  }
+
+  listWorkRecords(employeeId) {
+    return this.state.work_records.filter((r) => r.employee_id === employeeId);
+  }
+
+  insertScreenshot(shot, { enqueueSync = true } = {}) {
+    const idx = this.state.screenshots.findIndex((s) => s.screenshot_id === shot.screenshot_id);
+    if (idx >= 0) {
+      this.state.screenshots[idx] = shot;
+    } else {
+      this.state.screenshots.unshift(shot);
+    }
+    if (enqueueSync) {
+      this.enqueue('screenshot', shot);
+    }
+    this._persist();
+    return shot;
+  }
+
+  markScreenshotUploaded(screenshotId) {
+    const shot = this.state.screenshots.find((s) => s.screenshot_id === screenshotId);
+    if (shot) {
+      shot.uploaded = 1;
+    }
+    this.state.sync_queue = this.state.sync_queue.filter(
+      (q) => !(q.entity_type === 'screenshot' && q.key === screenshotId)
+    );
+    this._persist();
+  }
+
+  listScreenshots(employeeId, limit = 150) {
+    return this.state.screenshots
+      .filter((s) => s.employee_id === employeeId)
+      .slice(0, limit);
+  }
+
+  flushBatchSyncAck(syncedSessions, syncedActivity, syncedRecords) {
+    const sessIds = new Set(syncedSessions.map((s) => s.session_id));
+    const actDates = new Set(syncedActivity.map((a) => a.work_date));
+    const recDates = new Set(syncedRecords.map((r) => r.work_date));
+
+    for (const s of this.state.sessions) {
+      if (sessIds.has(s.session_id)) {
+        s.sync_status = 'synced';
+      }
+    }
+
+    this.state.sync_queue = this.state.sync_queue.filter((q) => {
+      if (q.entity_type === 'session' && sessIds.has(q.key)) return false;
+      if (q.entity_type === 'activity_daily' && actDates.has(q.key)) return false;
+      if (q.entity_type === 'work_record' && recDates.has(q.payload?.work_date)) return false;
+      return true;
+    });
+    this._persist();
+  }
+
+  getQueuedBatch() {
+    const sessions = this.state.sync_queue
+      .filter((q) => q.entity_type === 'session')
+      .map((q) => q.payload);
+    const activity_daily = this.state.sync_queue
+      .filter((q) => q.entity_type === 'activity_daily')
+      .map((q) => q.payload);
+    const work_records = this.state.sync_queue
+      .filter((q) => q.entity_type === 'work_record')
+      .map((q) => q.payload);
+    const screenshots = this.state.sync_queue
+      .filter((q) => q.entity_type === 'screenshot')
+      .map((q) => q.payload);
+    return { sessions, activity_daily, work_records, screenshots };
+  }
+
+  persistNow() {
+    this._persist();
+  }
+}
+
+module.exports = { LocalEmployeeStore };

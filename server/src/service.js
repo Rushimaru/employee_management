@@ -1,0 +1,593 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DEFAULT_POLICY } from './config.js';
+import {
+  generateToken,
+  hashPassword,
+  hashToken,
+  nowIsoSeconds,
+  sanitizeUsername,
+  signAdminJwt,
+  verifyAdminJwt,
+  verifyPassword,
+  verifyTokenHash,
+} from './security.js';
+
+export class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const ALLOWED_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.bmp']);
+
+function stripSecretFields(doc) {
+  if (!doc) return doc;
+  const copy = { ...doc };
+  delete copy.device_token_hash;
+  delete copy.pending_device_token;
+  delete copy.claim_secret_hash;
+  return copy;
+}
+
+export class TripolyService {
+  constructor(db, storageRoot, secretKey, adminTokenTtlSeconds = 86400 * 7) {
+    this.db = db;
+    this.storageRoot = path.resolve(storageRoot);
+    fs.mkdirSync(this.storageRoot, { recursive: true });
+    this.secretKey = secretKey;
+    this.adminTokenTtlSeconds = adminTokenTtlSeconds;
+  }
+
+  async init() {
+    await this.db.settings.updateOne(
+      { _id: 'global_policy' },
+      {
+        $setOnInsert: {
+          ...DEFAULT_POLICY,
+          updated_at: nowIsoSeconds(),
+        },
+      },
+      { upsert: true }
+    );
+  }
+
+  // ---- Admin auth ----
+
+  async isAdminConfigured() {
+    const rec = await this.db.adminAuth.findOne({ _id: 'admin' });
+    return rec !== null;
+  }
+
+  async setupAdmin(password) {
+    const pw = String(password || '');
+    if (pw.length < 8 || pw.length > 128) {
+      throw new HttpError(400, 'Password must be between 8 and 128 characters.');
+    }
+    if (await this.isAdminConfigured()) {
+      throw new HttpError(409, 'Admin password is already configured.');
+    }
+    await this.db.adminAuth.insertOne({
+      _id: 'admin',
+      password: hashPassword(pw),
+      updated_at: nowIsoSeconds(),
+    });
+    return signAdminJwt({ sub: 'admin' }, this.secretKey, this.adminTokenTtlSeconds);
+  }
+
+  async loginAdmin(password) {
+    const rec = await this.db.adminAuth.findOne({ _id: 'admin' });
+    if (!rec) {
+      throw new HttpError(401, 'Admin is not configured yet.');
+    }
+    if (!verifyPassword(String(password || ''), rec.password)) {
+      throw new HttpError(401, 'Invalid Admin password.');
+    }
+    return signAdminJwt({ sub: 'admin' }, this.secretKey, this.adminTokenTtlSeconds);
+  }
+
+  async changeAdminPassword(newPassword) {
+    const pw = String(newPassword || '');
+    if (pw.length < 8 || pw.length > 128) {
+      throw new HttpError(400, 'New password must be between 8 and 128 characters.');
+    }
+    await this.db.adminAuth.updateOne(
+      { _id: 'admin' },
+      { $set: { password: hashPassword(pw), updated_at: nowIsoSeconds() } },
+      { upsert: true }
+    );
+  }
+
+  verifyAdminBearer(token) {
+    return verifyAdminJwt(token, this.secretKey) !== null;
+  }
+
+  // ---- Policy ----
+
+  async getGlobalPolicy() {
+    const doc = await this.db.settings.findOne({ _id: 'global_policy' }, { projection: { _id: 0 } });
+    return doc || { ...DEFAULT_POLICY };
+  }
+
+  async updateGlobalPolicy(policy) {
+    const clean = {
+      idle_threshold_seconds: Math.min(7200, Math.max(5, Number.parseInt(policy?.idle_threshold_seconds ?? 60, 10) || 60)),
+      screenshot_interval_minutes: Math.min(
+        240,
+        Math.max(0, Number.parseInt(policy?.screenshot_interval_minutes ?? 10, 10) || 0)
+      ),
+      pause_screenshots_when_idle: Boolean(policy?.pause_screenshots_when_idle ?? true),
+      shift_cutoff_time: String(policy?.shift_cutoff_time || '19:00').slice(0, 10),
+      updated_at: nowIsoSeconds(),
+    };
+    await this.db.settings.updateOne({ _id: 'global_policy' }, { $set: clean }, { upsert: true });
+    return clean;
+  }
+
+  async getEffectivePolicy(employee) {
+    const base = await this.getGlobalPolicy();
+    if (employee && employee.policy_override && typeof employee.policy_override === 'object') {
+      return { ...base, ...employee.policy_override };
+    }
+    return base;
+  }
+
+  // ---- Employee enrollment & device auth ----
+
+  async enrollEmployee({ name, role = '', pc_id, hostname = '', ip = '' }) {
+    const cleanName = String(name || '').trim();
+    const cleanPc = String(pc_id || '').trim().toUpperCase();
+    if (!cleanName || cleanName.length > 120) {
+      throw new HttpError(400, 'Valid employee name is required.');
+    }
+    if (cleanPc.length < 4 || cleanPc.length > 64) {
+      throw new HttpError(400, 'Valid PC ID is required.');
+    }
+
+    const existing = await this.db.employees.findOne({ pc_id: cleanPc }, { projection: { _id: 0 } });
+    if (existing) {
+      const claimSecret = generateToken(24);
+      const updates = {
+        hostname: String(hostname || ''),
+        last_ip: String(ip || ''),
+        claim_secret_hash: hashToken(claimSecret),
+        updated_at: nowIsoSeconds(),
+      };
+      if (existing.approval_status === 'rejected' || existing.approval_status === 'pending') {
+        updates.name = cleanName;
+        updates.role = String(role || '');
+        updates.approval_status = 'pending';
+      }
+      await this.db.employees.updateOne({ pc_id: cleanPc }, { $set: updates });
+      const refreshed = await this.db.employees.findOne({ pc_id: cleanPc }, { projection: { _id: 0 } });
+      return {
+        employee_id: refreshed.employee_id,
+        name: refreshed.name,
+        role: refreshed.role || '',
+        pc_id: cleanPc,
+        approval_status: refreshed.approval_status,
+        claim_secret: claimSecret,
+      };
+    }
+
+    const nameConflict = await this.db.employees.findOne({ name: cleanName }, { projection: { _id: 0 } });
+    if (nameConflict && nameConflict.pc_id !== cleanPc) {
+      throw new HttpError(
+        409,
+        `Employee '${cleanName}' is already registered on another PC (${nameConflict.pc_id}).`
+      );
+    }
+
+    const employeeId = crypto.randomUUID();
+    const claimSecret = generateToken(24);
+    const now = nowIsoSeconds();
+    const doc = {
+      employee_id: employeeId,
+      name: cleanName,
+      role: String(role || ''),
+      pc_id: cleanPc,
+      hostname: String(hostname || ''),
+      last_ip: String(ip || ''),
+      approval_status: 'pending',
+      device_token_hash: '',
+      pending_device_token: '',
+      claim_secret_hash: hashToken(claimSecret),
+      policy_override: null,
+      created_at: now,
+      approved_at: null,
+      updated_at: now,
+    };
+    await this.db.employees.insertOne(doc);
+    return {
+      employee_id: employeeId,
+      name: cleanName,
+      role: doc.role,
+      pc_id: cleanPc,
+      approval_status: 'pending',
+      claim_secret: claimSecret,
+    };
+  }
+
+  async checkEnrollmentStatus(pcId, claimSecret = '') {
+    const cleanPc = String(pcId || '').trim().toUpperCase();
+    const emp = await this.db.employees.findOne({ pc_id: cleanPc }, { projection: { _id: 0 } });
+    if (!emp) {
+      return { approval_status: 'unregistered' };
+    }
+
+    const result = {
+      employee_id: emp.employee_id,
+      name: emp.name,
+      role: emp.role || '',
+      pc_id: emp.pc_id,
+      approval_status: emp.approval_status || 'pending',
+      policy: await this.getEffectivePolicy(emp),
+    };
+
+    if (
+      emp.approval_status === 'approved' &&
+      emp.pending_device_token &&
+      claimSecret &&
+      verifyTokenHash(claimSecret, emp.claim_secret_hash || '')
+    ) {
+      result.device_token = emp.pending_device_token;
+      await this.db.employees.updateOne(
+        { employee_id: emp.employee_id },
+        { $set: { pending_device_token: '' } }
+      );
+    }
+    return result;
+  }
+
+  async authenticateDevice(token) {
+    if (!token) {
+      throw new HttpError(401, 'Missing device token.');
+    }
+    const emp = await this.db.employees.findOne(
+      { device_token_hash: hashToken(token) },
+      { projection: { _id: 0 } }
+    );
+    if (!emp) {
+      throw new HttpError(401, 'Invalid device token.');
+    }
+    if (emp.approval_status !== 'approved') {
+      throw new HttpError(401, `Device access is ${emp.approval_status}.`);
+    }
+    return emp;
+  }
+
+  // ---- Admin employee & request management ----
+
+  async listEmployees(statusFilter = null) {
+    const query = statusFilter ? { approval_status: statusFilter } : {};
+    const docs = await this.db.employees.find(query, { projection: { _id: 0 } }).sort({ name: 1 }).toArray();
+    return docs.map(stripSecretFields);
+  }
+
+  async approveEmployee(employeeId, { role = null, policy_override = null } = {}) {
+    const emp = await this.db.employees.findOne({ employee_id: employeeId }, { projection: { _id: 0 } });
+    if (!emp) {
+      throw new HttpError(404, 'Employee not found.');
+    }
+    const deviceToken = generateToken(32);
+    const now = nowIsoSeconds();
+    const updates = {
+      approval_status: 'approved',
+      device_token_hash: hashToken(deviceToken),
+      pending_device_token: deviceToken,
+      approved_at: now,
+      updated_at: now,
+    };
+    if (role !== null && role !== undefined) {
+      updates.role = String(role).trim();
+    }
+    if (policy_override !== null && policy_override !== undefined) {
+      updates.policy_override = policy_override;
+    }
+    await this.db.employees.updateOne({ employee_id: employeeId }, { $set: updates });
+    const updated = await this.db.employees.findOne({ employee_id: employeeId }, { projection: { _id: 0 } });
+    if (!updated) {
+      throw new HttpError(404, 'Employee not found.');
+    }
+    return stripSecretFields(updated);
+  }
+
+  async rejectEmployee(employeeId, reason = 'rejected') {
+    const emp = await this.db.employees.findOne({ employee_id: employeeId }, { projection: { _id: 0 } });
+    if (!emp) {
+      throw new HttpError(404, 'Employee not found.');
+    }
+    const status = reason === 'disabled' ? 'disabled' : 'rejected';
+    await this.db.employees.updateOne(
+      { employee_id: employeeId },
+      {
+        $set: {
+          approval_status: status,
+          device_token_hash: '',
+          pending_device_token: '',
+          updated_at: nowIsoSeconds(),
+        },
+      }
+    );
+    const updated = await this.db.employees.findOne({ employee_id: employeeId }, { projection: { _id: 0 } });
+    if (!updated) {
+      throw new HttpError(404, 'Employee not found.');
+    }
+    return stripSecretFields(updated);
+  }
+
+  async updateEmployee(employeeId, updatesIn = {}) {
+    const emp = await this.db.employees.findOne({ employee_id: employeeId }, { projection: { _id: 0 } });
+    if (!emp) {
+      throw new HttpError(404, 'Employee not found.');
+    }
+    const updates = { updated_at: nowIsoSeconds() };
+    if (updatesIn.name) {
+      updates.name = String(updatesIn.name).trim();
+    }
+    if (updatesIn.role !== undefined && updatesIn.role !== null) {
+      updates.role = String(updatesIn.role).trim();
+    }
+    if (updatesIn.pc_id) {
+      updates.pc_id = String(updatesIn.pc_id).trim().toUpperCase();
+    }
+    if (['pending', 'approved', 'rejected', 'disabled'].includes(updatesIn.approval_status)) {
+      updates.approval_status = updatesIn.approval_status;
+    }
+    if (updatesIn.clear_policy_override) {
+      updates.policy_override = null;
+    } else if (updatesIn.policy_override !== undefined && updatesIn.policy_override !== null) {
+      updates.policy_override = updatesIn.policy_override;
+    }
+
+    await this.db.employees.updateOne({ employee_id: employeeId }, { $set: updates });
+    const updated = await this.db.employees.findOne({ employee_id: employeeId }, { projection: { _id: 0 } });
+    if (!updated) {
+      throw new HttpError(404, 'Employee not found.');
+    }
+    return stripSecretFields(updated);
+  }
+
+  // ---- Sync ingestion ----
+
+  async syncEmployeeBatch(emp, payload = {}) {
+    const empId = emp.employee_id;
+    const empName = emp.name;
+
+    if (payload.ip) {
+      await this.db.employees.updateOne(
+        { employee_id: empId },
+        { $set: { last_ip: String(payload.ip), updated_at: nowIsoSeconds() } }
+      );
+    }
+
+    const sessions = Array.isArray(payload.sessions) ? payload.sessions : [];
+    for (const sess of sessions) {
+      const doc = {
+        ...sess,
+        employee_id: empId,
+        employee_name: empName,
+        updated_at: nowIsoSeconds(),
+      };
+      await this.db.sessions.updateOne({ session_id: doc.session_id }, { $set: doc }, { upsert: true });
+    }
+
+    const activityDaily = Array.isArray(payload.activity_daily) ? payload.activity_daily : [];
+    for (const act of activityDaily) {
+      const doc = {
+        employee_id: empId,
+        employee_name: empName,
+        work_date: act.work_date,
+        active_seconds: Number(act.active_seconds || 0),
+        idle_seconds: Number(act.idle_seconds || 0),
+        updated_at: act.updated_at || nowIsoSeconds(),
+      };
+      await this.db.activityDaily.updateOne(
+        { employee_id: empId, work_date: doc.work_date },
+        { $set: doc },
+        { upsert: true }
+      );
+    }
+
+    const workRecords = Array.isArray(payload.work_records) ? payload.work_records : [];
+    for (const rec of workRecords) {
+      const doc = {
+        ...rec,
+        record_id: rec.record_id || crypto.randomUUID(),
+        employee_id: empId,
+        employee_name: empName,
+        updated_at: rec.updated_at || nowIsoSeconds(),
+      };
+      await this.db.workRecords.updateOne(
+        { employee_id: empId, work_date: doc.work_date },
+        { $set: doc },
+        { upsert: true }
+      );
+    }
+
+    return {
+      ok: true,
+      synced_sessions: sessions.length,
+      synced_activity: activityDaily.length,
+      synced_records: workRecords.length,
+      policy: await this.getEffectivePolicy(emp),
+    };
+  }
+
+  async saveScreenshot({
+    emp,
+    screenshot_id,
+    work_date,
+    project = '',
+    source = 'auto',
+    captured_at = '',
+    note = '',
+    original_filename,
+    file_buffer,
+  }) {
+    const safeUser = sanitizeUsername(emp.name);
+    let ext = path.extname(original_filename || 'capture.jpg').toLowerCase();
+    if (!ALLOWED_IMAGE_EXTS.has(ext)) {
+      ext = '.jpg';
+    }
+    let safeName = path.basename(original_filename || '');
+    if (!safeName || safeName.includes('/') || safeName.includes('\\')) {
+      safeName = `${screenshot_id}${ext}`;
+    }
+
+    const relPath = `screenshot/${safeUser}/${safeName}`;
+    const absPath = path.join(this.storageRoot, 'screenshot', safeUser, safeName);
+    fs.mkdirSync(path.dirname(absPath), { recursive: true });
+    fs.writeFileSync(absPath, file_buffer);
+
+    const doc = {
+      screenshot_id,
+      employee_id: emp.employee_id,
+      employee_name: emp.name,
+      work_date,
+      project: project || '',
+      source: source || 'auto',
+      rel_path: relPath,
+      captured_at: captured_at || nowIsoSeconds(),
+      note: note || '',
+    };
+    await this.db.workScreenshots.updateOne({ screenshot_id }, { $set: doc }, { upsert: true });
+    return doc;
+  }
+
+  // ---- Admin data views & manual add/edit ----
+
+  async adminUpsertWorkRecord(employeeId, rec) {
+    const emp = await this.db.employees.findOne({ employee_id: employeeId }, { projection: { _id: 0 } });
+    if (!emp) {
+      throw new HttpError(404, 'Employee not found.');
+    }
+    const existing = await this.db.workRecords.findOne(
+      { employee_id: employeeId, work_date: rec.work_date },
+      { projection: { _id: 0 } }
+    );
+    const recordId = existing?.record_id || rec.record_id || crypto.randomUUID();
+    const doc = {
+      record_id: recordId,
+      employee_id: employeeId,
+      employee_name: emp.name,
+      work_date: rec.work_date,
+      project: rec.project || '',
+      office_in: rec.office_in || '',
+      desktop_in: rec.desktop_in || '',
+      system_out: rec.system_out || '',
+      break_hours: Number(rec.break_hours ?? 0.5) || 0.5,
+      work_hours: rec.work_hours ?? null,
+      status: rec.status || 'In Progress',
+      quality: rec.quality || '',
+      productivity: rec.productivity || '',
+      task: rec.task || '',
+      remarks: rec.remarks || '',
+      updated_by: 'admin',
+      updated_at: nowIsoSeconds(),
+    };
+    await this.db.workRecords.updateOne(
+      { employee_id: employeeId, work_date: doc.work_date },
+      { $set: doc },
+      { upsert: true }
+    );
+    return doc;
+  }
+
+  async listSessions({ workDate = null, employeeId = null } = {}) {
+    const q = {};
+    if (workDate) q.work_date = workDate;
+    if (employeeId) q.employee_id = employeeId;
+    return this.db.sessions.find(q, { projection: { _id: 0 } }).sort({ login_at: -1 }).toArray();
+  }
+
+  async listActivity({ workDate = null, employeeId = null } = {}) {
+    const q = {};
+    if (workDate) q.work_date = workDate;
+    if (employeeId) q.employee_id = employeeId;
+    return this.db.activityDaily
+      .find(q, { projection: { _id: 0 } })
+      .sort({ work_date: -1, employee_name: 1 })
+      .toArray();
+  }
+
+  async listWorkRecords({ workDate = null, employeeId = null } = {}) {
+    const q = {};
+    if (workDate) q.work_date = workDate;
+    if (employeeId) q.employee_id = employeeId;
+    return this.db.workRecords
+      .find(q, { projection: { _id: 0 } })
+      .sort({ work_date: -1, employee_name: 1 })
+      .toArray();
+  }
+
+  async listScreenshots({ workDate = null, employeeId = null } = {}) {
+    const q = {};
+    if (workDate) q.work_date = workDate;
+    if (employeeId) q.employee_id = employeeId;
+    return this.db.workScreenshots
+      .find(q, { projection: { _id: 0 } })
+      .sort({ captured_at: -1 })
+      .toArray();
+  }
+
+  async getScreenshotPath(screenshotId) {
+    const doc = await this.db.workScreenshots.findOne(
+      { screenshot_id: screenshotId },
+      { projection: { _id: 0 } }
+    );
+    if (!doc || !doc.rel_path) {
+      return null;
+    }
+    const resolved = path.resolve(this.storageRoot, doc.rel_path);
+    const rootWithSep = this.storageRoot.endsWith(path.sep)
+      ? this.storageRoot
+      : `${this.storageRoot}${path.sep}`;
+    if (!resolved.startsWith(rootWithSep)) {
+      return null;
+    }
+    return resolved;
+  }
+
+  async deleteScreenshot(screenshotId) {
+    const doc = await this.db.workScreenshots.findOne(
+      { screenshot_id: screenshotId },
+      { projection: { _id: 0 } }
+    );
+    if (!doc) {
+      return false;
+    }
+    const filePath = await this.getScreenshotPath(screenshotId);
+    if (filePath && fs.existsSync(filePath)) {
+      try {
+        fs.unlinkSync(filePath);
+      } catch {
+        // Ignore file delete errors
+      }
+    }
+    const res = await this.db.workScreenshots.deleteOne({ screenshot_id: screenshotId });
+    return (res.deletedCount || 0) > 0;
+  }
+
+  async getExportBundle(employeeId = null) {
+    const allEmployees = await this.listEmployees();
+    const employees = employeeId
+      ? allEmployees.filter((e) => e.employee_id === employeeId)
+      : allEmployees;
+    const [sessions, activity_daily, work_records, screenshots] = await Promise.all([
+      this.listSessions({ employeeId }),
+      this.listActivity({ employeeId }),
+      this.listWorkRecords({ employeeId }),
+      this.listScreenshots({ employeeId }),
+    ]);
+    return {
+      employees,
+      sessions,
+      activity_daily,
+      work_records,
+      screenshots,
+    };
+  }
+}
