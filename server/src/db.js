@@ -161,6 +161,12 @@ export class InMemoryCollection {
     this._docs.splice(idx, 1);
     return { deletedCount: 1 };
   }
+
+  async deleteMany(query = {}) {
+    const before = this._docs.length;
+    this._docs = this._docs.filter((d) => !this._matches(d, query));
+    return { deletedCount: before - this._docs.length };
+  }
 }
 
 export class InMemoryMongoDatabase {
