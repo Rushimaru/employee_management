@@ -5,22 +5,53 @@ import {
   DESIGNATIONS,
   formatHms,
   nowTime12h,
-  sanitizeUsername,
   splitTime12h,
   todayIso,
 } from './constants';
-import logoImg from '../assets/tripoly_logo_72_v2.png';
+import { DatePickerInput, TimePickerInput } from './components/Pickers';
+import logoImg from '../assets/tripoly_logo_banner.webp';
 
 const api = window.tripolyEmployee;
+
+const STATUS_OPTIONS = ['Not Started', 'In Progress', 'Completed', 'On Hold', 'Blocked'];
+
+function format24to12(hhmm) {
+  const m = String(hhmm || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return { time: '', ampm: 'AM', full: String(hhmm || '') };
+  let h = Number(m[1]);
+  const ampm = h >= 12 ? 'PM' : 'AM';
+  h = h % 12 || 12;
+  const time = `${String(h).padStart(2, '0')}:${m[2]}`;
+  return { time, ampm, full: `${h}:${m[2]} ${ampm}` };
+}
+
+function formatSessionReason(reason) {
+  if (!reason) return 'Active / Running';
+  if (reason === 'system_close' || reason === 'shutdown' || reason === 'recovered_power_loss') {
+    return 'System Close';
+  }
+  if (reason === 'manual_logout') return 'Manual Logout';
+  if (reason === 'day_rollover') return 'Day Rollover';
+  return reason;
+}
+
+function statusBadgeClass(st) {
+  if (st === 'Completed') return 'pill-success';
+  if (st === 'In Progress') return 'pill-info';
+  if (st === 'Blocked') return 'pill-danger';
+  if (st === 'On Hold') return 'pill-warning';
+  return 'pill-neutral';
+}
 
 function SplitBrandPanel({ subtitle, bullets, children }) {
   return (
     <div className="split-shell">
       <aside className="brand-panel">
         <div>
-          <img src={logoImg} alt="TRIPOLY" className="brand-logo" />
-          <h1 className="brand-title">TRIPOLY STUDIO</h1>
-          <div className="brand-sub">{subtitle}</div>
+          <div className="brand-logo-box" style={{ maxWidth: 250 }}>
+            <img src={logoImg} alt="TriPoly Studio" className="brand-wordmark" />
+          </div>
+          <div className="brand-sub" style={{ marginTop: 12 }}>{subtitle}</div>
           <div className="brand-divider" />
           <ul className="brand-bullets">
             {bullets.map((b) => (
@@ -51,8 +82,10 @@ export default function App() {
   const [submittingEnroll, setSubmittingEnroll] = useState(false);
 
   // Workboard form
+  const [editingRecordId, setEditingRecordId] = useState('');
   const [workDate, setWorkDate] = useState(todayIso());
-  const [project, setProject] = useState('');
+  const [projectsList, setProjectsList] = useState([]);
+  const [projectDraft, setProjectDraft] = useState('');
   const [officeIn, setOfficeIn] = useState('');
   const [officeInAmPm, setOfficeInAmPm] = useState('AM');
   const [desktopIn, setDesktopIn] = useState('');
@@ -60,15 +93,10 @@ export default function App() {
   const [systemOut, setSystemOut] = useState('');
   const [systemOutAmPm, setSystemOutAmPm] = useState('PM');
   const [status, setStatus] = useState('In Progress');
-  const [quality, setQuality] = useState('');
-  const [productivity, setProductivity] = useState('');
   const [task, setTask] = useState('');
   const [remarks, setRemarks] = useState('');
   const [workSearch, setWorkSearch] = useState('');
-
-  // Screenshot preview
-  const [selectedShotId, setSelectedShotId] = useState('');
-  const [previewDataUrl, setPreviewDataUrl] = useState('');
+  const [statusFilter, setStatusFilter] = useState('All');
 
   const showToast = (msg) => {
     setToast(msg);
@@ -84,40 +112,60 @@ export default function App() {
     });
 
     const unsubState = api.onStateUpdate((data) => setSnap(data));
-    const unsubNav = api.onNavigateTab((tab) => setActiveTab(tab));
+    const unsubNav = api.onNavigateTab((tab) => {
+      setActiveTab(tab === 'screenshots' ? 'workboard' : tab);
+    });
     return () => {
       unsubState();
       unsubNav();
     };
   }, []);
 
+  const combinedProjectsText = useMemo(() => {
+    const items = [...projectsList];
+    const draft = projectDraft.trim();
+    if (draft && !items.some((p) => p.toLowerCase() === draft.toLowerCase())) {
+      items.push(draft);
+    }
+    return items.join(', ');
+  }, [projectsList, projectDraft]);
+
   useEffect(() => {
-    api.setActiveProject(project);
-  }, [project]);
+    api.setActiveProject(combinedProjectsText);
+  }, [combinedProjectsText]);
+
+  const recentProjectSuggestions = useMemo(() => {
+    const seen = new Set(projectsList.map((p) => p.toLowerCase()));
+    const out = [];
+    for (const rec of snap?.work_records || []) {
+      const list = Array.isArray(rec.projects) && rec.projects.length
+        ? rec.projects
+        : String(rec.project || '')
+            .split(',')
+            .map((x) => x.trim())
+            .filter(Boolean);
+      for (const p of list) {
+        if (!seen.has(p.toLowerCase())) {
+          seen.add(p.toLowerCase());
+          out.push(p);
+        }
+        if (out.length >= 6) return out;
+      }
+    }
+    return out;
+  }, [snap?.work_records, projectsList]);
 
   const filteredRecords = useMemo(() => {
     const list = snap?.work_records || [];
     const q = workSearch.trim().toLowerCase();
-    if (!q) return list;
-    return list.filter((r) =>
-      `${r.work_date || ''} ${r.project || ''} ${r.status || ''} ${r.task || ''}`
+    return list.filter((r) => {
+      if (statusFilter !== 'All' && r.status !== statusFilter) return false;
+      if (!q) return true;
+      return `${r.work_date || ''} ${r.project || ''} ${r.status || ''} ${r.task || ''}`
         .toLowerCase()
-        .includes(q)
-    );
-  }, [snap?.work_records, workSearch]);
-
-  const selectedShot = useMemo(
-    () => (snap?.screenshots || []).find((s) => s.screenshot_id === selectedShotId) || null,
-    [snap?.screenshots, selectedShotId]
-  );
-
-  useEffect(() => {
-    if (!selectedShot?.local_path) {
-      setPreviewDataUrl('');
-      return;
-    }
-    api.getScreenshotPreview(selectedShot.local_path).then((url) => setPreviewDataUrl(url || ''));
-  }, [selectedShot?.local_path]);
+        .includes(q);
+    });
+  }, [snap?.work_records, workSearch, statusFilter]);
 
   if (!snap) {
     return <div style={{ padding: 30 }}>Loading TRIPOLY Employee Workstation...</div>;
@@ -173,7 +221,7 @@ export default function App() {
             </p>
           </div>
           <form onSubmit={handleEnrollSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div className="form-grid">
+            <div className="form-grid" style={{ gridTemplateColumns: '155px 1fr' }}>
               <label>VPS Server URL (HTTPS)</label>
               <input value={enrollUrl} onChange={(e) => setEnrollUrl(e.target.value)} required />
 
@@ -206,9 +254,9 @@ export default function App() {
             </div>
 
             <div className="notice-box">
-              <strong>Transparent Monitoring & Privacy Notice:</strong> Runs visibly in your System Tray during
-              active work sessions. Records login time, PC shutdown/logout time, active vs. idle durations,
-              daily entries, and scheduled screenshots according to Admin policy.
+              <strong>Transparent Work Tracking Notice:</strong> Runs visibly in your System Tray during
+              authorized work sessions. Records login time, PC shutdown/logout time, active vs. idle durations,
+              and daily project entries according to company policy.
             </div>
 
             {errorMsg && <div className="pill pill-danger">{errorMsg}</div>}
@@ -227,8 +275,7 @@ export default function App() {
 
   // ---- Pending / Rejected / Disabled Screen ----
   if (approvalStatus !== 'approved' || !profile?.device_token) {
-    const statusTone =
-      approvalStatus === 'pending' ? 'pill-warning' : 'pill-danger';
+    const statusTone = approvalStatus === 'pending' ? 'pill-warning' : 'pill-danger';
 
     return (
       <SplitBrandPanel
@@ -245,7 +292,10 @@ export default function App() {
               <h2 className="card-title">Workstation Access Status</h2>
               <p className="card-subtitle">Employee: {profile?.name}</p>
             </div>
-            <span className={`pill ${statusTone}`}>{approvalStatus.toUpperCase()}</span>
+            <span className={`pill ${statusTone}`}>
+              <span className="pulse-dot" />
+              {approvalStatus.toUpperCase()}
+            </span>
           </div>
           <div className="hw-strip" style={{ marginBottom: 14 }}>
             <div>
@@ -292,6 +342,19 @@ export default function App() {
   }
 
   // ---- Workboard Helpers ----
+  const handleAddProject = (nameOverride = null) => {
+    const val = String(nameOverride ?? projectDraft).trim();
+    if (!val) return;
+    if (!projectsList.some((p) => p.toLowerCase() === val.toLowerCase())) {
+      setProjectsList((prev) => [...prev, val]);
+    }
+    if (nameOverride === null) setProjectDraft('');
+  };
+
+  const handleRemoveProject = (name) => {
+    setProjectsList((prev) => prev.filter((p) => p !== name));
+  };
+
   const handleFillNow = (which) => {
     const { time, ampm } = nowTime12h();
     if (which === 'office_in') {
@@ -300,6 +363,19 @@ export default function App() {
     } else if (which === 'desktop_in') {
       setDesktopIn(time);
       setDesktopInAmPm(ampm);
+    } else if (which === 'start_day') {
+      const shiftStart = format24to12(snap?.policy?.shift_start_time || '09:30');
+      setOfficeIn(shiftStart.time || time);
+      setOfficeInAmPm(shiftStart.time ? shiftStart.ampm : ampm);
+
+      const todaySessions = (snap?.sessions || []).filter((s) => s.work_date === workDate);
+      const earliest = todaySessions[todaySessions.length - 1];
+      const loginHhmm = earliest?.login_at ? String(earliest.login_at).slice(11, 16) : '';
+      const desktop12 = loginHhmm ? format24to12(loginHhmm) : { time, ampm };
+      setDesktopIn(desktop12.time || time);
+      setDesktopInAmPm(desktop12.time ? desktop12.ampm : ampm);
+      showToast('Filled Office In (Shift Start) & Desktop Start');
+      return;
     } else {
       setSystemOut(time);
       setSystemOutAmPm(ampm);
@@ -309,8 +385,16 @@ export default function App() {
 
   const applyRecordToForm = (rec) => {
     if (!rec) return;
+    setEditingRecordId(rec.record_id || '');
     setWorkDate(rec.work_date || todayIso());
-    setProject(rec.project || '');
+    const parsedProjects = Array.isArray(rec.projects) && rec.projects.length
+      ? rec.projects
+      : String(rec.project || '')
+          .split(',')
+          .map((x) => x.trim())
+          .filter(Boolean);
+    setProjectsList(parsedProjects);
+    setProjectDraft('');
     const oi = splitTime12h(rec.office_in);
     setOfficeIn(oi.time);
     setOfficeInAmPm(oi.ampm);
@@ -321,10 +405,9 @@ export default function App() {
     setSystemOut(so.time);
     setSystemOutAmPm(so.ampm);
     setStatus(rec.status || 'In Progress');
-    setQuality(rec.quality || '');
-    setProductivity(rec.productivity || '');
     setTask(rec.task || '');
     setRemarks(rec.remarks || '');
+    showToast(`Editing entry (${rec.project || rec.work_date})`);
   };
 
   const handleLoadDate = async () => {
@@ -334,7 +417,19 @@ export default function App() {
       return;
     }
     applyRecordToForm(rec);
-    showToast(`Loaded entry for ${workDate}`);
+  };
+
+  const clearWorkForm = () => {
+    setEditingRecordId('');
+    setWorkDate(todayIso());
+    setProjectsList([]);
+    setProjectDraft('');
+    setOfficeIn('');
+    setDesktopIn('');
+    setSystemOut('');
+    setStatus('In Progress');
+    setTask('');
+    setRemarks('');
   };
 
   const handleSaveRecord = async (e) => {
@@ -343,54 +438,66 @@ export default function App() {
       showToast('Enter Work Date as YYYY-MM-DD');
       return;
     }
+    const finalProjects = [...projectsList];
+    const draft = projectDraft.trim();
+    if (draft && !finalProjects.some((p) => p.toLowerCase() === draft.toLowerCase())) {
+      finalProjects.push(draft);
+    }
+
     const formatField = (val, ap) => (val.trim() ? `${val.trim()} ${ap}` : '');
     const activeHours = Number((snap.daily_active_seconds / 3600).toFixed(2));
     const res = await api.saveWorkRecord({
+      record_id: editingRecordId || undefined,
       work_date: workDate.trim(),
-      project: project.trim(),
+      projects: finalProjects,
+      project: finalProjects.join(', '),
       office_in: formatField(officeIn, officeInAmPm),
       desktop_in: formatField(desktopIn, desktopInAmPm),
       system_out: formatField(systemOut, systemOutAmPm),
-      break_hours: 0.5,
+      lunch_time: lunchWindowLabel,
+      break_hours: 1,
       work_hours: workDate === todayIso() ? activeHours : null,
       status,
-      quality: quality.trim(),
-      productivity: productivity.trim(),
       task: task.trim(),
       remarks: remarks.trim(),
     });
     setSnap(res.snapshot);
-    showToast(`Saved entry for ${workDate} and queued for sync`);
+    showToast(
+      editingRecordId
+        ? `Updated entry for ${workDate}`
+        : `Saved project entry for ${workDate} and queued for sync`
+    );
+    clearWorkForm();
   };
 
-  const clearWorkForm = () => {
-    setWorkDate(todayIso());
-    setProject('');
-    setOfficeIn('');
-    setDesktopIn('');
-    setSystemOut('');
-    setStatus('In Progress');
-    setQuality('');
-    setProductivity('');
-    setTask('');
-    setRemarks('');
-  };
+  const lunchStartLbl = format24to12(policy?.lunch_start_time || '13:30').full || '1:30 PM';
+  const lunchEndLbl = format24to12(policy?.lunch_end_time || '14:30').full || '2:30 PM';
+  const lunchWindowLabel = `${lunchStartLbl} to ${lunchEndLbl}`;
+  const shiftStartLbl = format24to12(policy?.shift_start_time || '09:30').full || '9:30 AM';
+  const shiftEndLbl = format24to12(policy?.shift_cutoff_time || '19:00').full || '7:00 PM';
 
   const statePillClass =
     snap.tracker_state === 'Active'
       ? 'pill-success'
+      : snap.tracker_state === 'Lunch Break'
+      ? 'pill-info'
       : snap.tracker_state === 'Idle'
       ? 'pill-warning'
       : 'pill-info';
+
+  const shiftTargetSec = 9 * 3600;
+  const activePct = Math.min(100, (Number(snap.daily_active_seconds || 0) / shiftTargetSec) * 100);
+  const idlePct = Math.min(100 - activePct, (Number(snap.daily_idle_seconds || 0) / shiftTargetSec) * 100);
 
   return (
     <div className="app-shell">
       <aside className="sidebar">
         <div className="sidebar-brand">
-          <img src={logoImg} alt="TRIPOLY" />
-          <div>
-            <div style={{ fontWeight: 700, fontSize: 14 }}>TRIPOLY STUDIO</div>
-            <div style={{ fontSize: 11, color: '#60a5fa' }}>{profile.name}</div>
+          <div className="brand-logo-box">
+            <img src={logoImg} alt="TriPoly Studio" className="brand-wordmark" />
+          </div>
+          <div style={{ fontSize: 12, color: '#93c5fd', fontWeight: 700, paddingLeft: 2 }}>
+            {profile.name}
           </div>
         </div>
 
@@ -400,41 +507,57 @@ export default function App() {
             className={`nav-item ${activeTab === 'workboard' ? 'active' : ''}`}
             onClick={() => setActiveTab('workboard')}
           >
-            <span>Daily Workboard</span>
-          </button>
-          <button
-            type="button"
-            className={`nav-item ${activeTab === 'screenshots' ? 'active' : ''}`}
-            onClick={() => setActiveTab('screenshots')}
-          >
-            <span>Screenshots</span>
-            <span style={{ fontSize: 11, opacity: 0.8 }}>{snap.screenshots?.length || 0}</span>
+            <span className="nav-item-left">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <rect x="3" y="3" width="7" height="7" />
+                <rect x="14" y="3" width="7" height="7" />
+                <rect x="14" y="14" width="7" height="7" />
+                <rect x="3" y="14" width="7" height="7" />
+              </svg>
+              <span>Daily Workboard</span>
+            </span>
           </button>
           <button
             type="button"
             className={`nav-item ${activeTab === 'sessions' ? 'active' : ''}`}
             onClick={() => setActiveTab('sessions')}
           >
-            <span>Sessions & Shutdowns</span>
+            <span className="nav-item-left">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <circle cx="12" cy="12" r="10" />
+                <polyline points="12 6 12 12 16 14" />
+              </svg>
+              <span>Sessions & Shutdowns</span>
+            </span>
           </button>
         </nav>
 
         <div className="sidebar-footer">
-          <div style={{ fontSize: 11, color: 'var(--nav-sub)' }}>
-            PC: {identity?.pc_id} • {identity?.primary_ip}
+          <div className="sidebar-device-box">
+            <div style={{ color: '#e2e8f0', fontWeight: 600 }}>{profile.role || 'Team Member'}</div>
+            <div>{identity?.pc_id}</div>
+            <div>IP: {identity?.primary_ip}</div>
+            <div style={{ marginTop: 3, fontSize: 10, color: '#64748b', wordBreak: 'break-all' }}>
+              {snap.settings?.server_url || ''}
+            </div>
           </div>
-          <button
-            type="button"
-            className="btn btn-secondary"
-            style={{ width: '100%', justifyContent: 'center' }}
+
+          <div
+            className="switch-row"
             onClick={async () => {
               const next = await api.toggleAutoStart(!snap.auto_start_enabled);
               setSnap(next);
               showToast(`Windows Startup ${next.auto_start_enabled ? 'enabled' : 'disabled'}`);
             }}
+            role="button"
+            tabIndex={0}
           >
-            Startup: {snap.auto_start_enabled ? 'ON' : 'OFF'}
-          </button>
+            <span>Auto-Start on Boot</span>
+            <div className={`toggle-track ${snap.auto_start_enabled ? 'on' : ''}`}>
+              <div className="toggle-thumb" />
+            </div>
+          </div>
+
           <button
             type="button"
             className="btn btn-danger"
@@ -448,16 +571,29 @@ export default function App() {
 
       <div className="main-area">
         <header className="topbar">
+          <div>
+            <h2 className="page-heading">
+              {activeTab === 'workboard' ? 'Daily Workboard' : 'Attendance & Shutdown Logs'}
+            </h2>
+            <p className="page-sub">
+              {activeTab === 'workboard'
+                ? 'Log shift timings, add multiple projects, and sync entries automatically'
+                : 'Audit workstation login, PC shutdown logout, and active vs. idle durations'}
+            </p>
+          </div>
+
           <div className="row">
-            <span className={`pill ${statePillClass}`}>{snap.tracker_state}</span>
+            <span className={`pill ${statePillClass}`}>
+              <span className="pulse-dot" />
+              {snap.tracker_state}
+            </span>
             <span className={`pill ${snap.online ? 'pill-success' : 'pill-warning'}`}>
+              <span className="pulse-dot" />
               {snap.online ? 'Online' : 'Offline — Queued'}
             </span>
             <span style={{ color: 'var(--muted)', fontSize: 12 }}>
-              Queue: {snap.pending_queue} &nbsp;•&nbsp; Last Sync: {snap.last_sync_at || '-'}
+              Queue: {snap.pending_queue} • Synced: {snap.last_sync_at || '-'}
             </span>
-          </div>
-          <div className="row">
             <button
               type="button"
               className="btn btn-secondary"
@@ -484,31 +620,49 @@ export default function App() {
 
         <div className="content-scroll">
           <div className="kpi-grid">
-            <div className="kpi-card" style={{ borderTopColor: snap.tracker_state === 'Active' ? 'var(--success)' : 'var(--warning)' }}>
-              <div className="kpi-label">Workstation State</div>
+            <div className="kpi-card" style={{ borderTopColor: snap.tracker_state === 'Active' ? 'var(--success)' : snap.tracker_state === 'Lunch Break' ? 'var(--primary)' : 'var(--warning)' }}>
+              <div className="kpi-head">
+                <div className="kpi-label">Workstation State</div>
+                <span className={`pill ${statePillClass}`}>{snap.tracker_state}</span>
+              </div>
               <div className="kpi-value">{snap.tracker_state}</div>
               <div className="kpi-sub">
-                Idle threshold: {policy?.idle_threshold_seconds}s • Cutoff {policy?.shift_cutoff_time}
+                {snap.tracker_state === 'Lunch Break'
+                  ? `Lunch Break (${lunchWindowLabel}) — Idle time paused`
+                  : `Shift: ${shiftStartLbl} – ${shiftEndLbl} • Idle: ${policy?.idle_threshold_seconds}s`}
               </div>
             </div>
             <div className="kpi-card">
-              <div className="kpi-label">Active Time Today</div>
+              <div className="kpi-head">
+                <div className="kpi-label">Active Time Today</div>
+                <span className="pill pill-info">{(snap.daily_active_seconds / 3600).toFixed(2)}h</span>
+              </div>
               <div className="kpi-value">{formatHms(snap.daily_active_seconds)}</div>
-              <div className="kpi-sub">{(snap.daily_active_seconds / 3600).toFixed(2)} hrs recorded</div>
+              <div className="kpi-sub">Productive workstation activity</div>
             </div>
             <div className="kpi-card" style={{ borderTopColor: 'var(--warning)' }}>
-              <div className="kpi-label">Idle Time Today</div>
-              <div className="kpi-value">{formatHms(snap.daily_idle_seconds)}</div>
-              <div className="kpi-sub">{(snap.daily_idle_seconds / 3600).toFixed(2)} hrs idle</div>
-            </div>
-            <div className="kpi-card" style={{ borderTopColor: 'var(--success)' }}>
-              <div className="kpi-label">Screenshot Policy</div>
-              <div className="kpi-value">
-                {Number(policy?.screenshot_interval_minutes || 0) > 0
-                  ? `Every ${policy.screenshot_interval_minutes}m`
-                  : 'Disabled'}
+              <div className="kpi-head">
+                <div className="kpi-label">Idle Time Today</div>
+                <span className="pill pill-warning">{(snap.daily_idle_seconds / 3600).toFixed(2)}h</span>
               </div>
-              <div className="kpi-sub">Last: {snap.last_capture_label || '-'}</div>
+              <div className="kpi-value">{formatHms(snap.daily_idle_seconds)}</div>
+              <div className="kpi-sub">Inactivity beyond {policy?.idle_threshold_seconds}s</div>
+            </div>
+          </div>
+
+          {/* Shift Progress Bar */}
+          <div className="shift-progress-card">
+            <div className="between">
+              <div style={{ fontWeight: 700, fontSize: 12, color: 'var(--text-sec)' }}>
+                9-Hour Shift Progress ({shiftStartLbl} – {shiftEndLbl} • Lunch {lunchWindowLabel})
+              </div>
+              <div style={{ fontSize: 11.5, color: 'var(--muted)' }}>
+                Active {activePct.toFixed(1)}% • Idle {idlePct.toFixed(1)}%
+              </div>
+            </div>
+            <div className="progress-track">
+              <div className="progress-active" style={{ width: `${activePct}%` }} />
+              <div className="progress-idle" style={{ width: `${idlePct}%` }} />
             </div>
           </div>
 
@@ -516,28 +670,40 @@ export default function App() {
             <>
               <form className="two-col" onSubmit={handleSaveRecord}>
                 <div className="card">
-                  <div className="card-header">
-                    <h3 className="card-title">Shift & Project Entry</h3>
+                  <div className="card-header between">
+                    <div>
+                      <h3 className="card-title">Shift & Timing</h3>
+                      <p className="card-subtitle">Use Calendar or Watch icons to pick date & times</p>
+                    </div>
+                    <div className="row">
+                      {editingRecordId && <span className="pill pill-info">Editing Saved Entry</span>}
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-xs"
+                        onClick={() => handleFillNow('start_day')}
+                      >
+                        Fill Morning Start
+                      </button>
+                    </div>
                   </div>
                   <div className="form-grid">
                     <label>Work Date</label>
                     <div className="row">
-                      <input value={workDate} onChange={(e) => setWorkDate(e.target.value)} />
+                      <DatePickerInput value={workDate} onChange={setWorkDate} width={175} />
                       <button type="button" className="btn btn-secondary" onClick={handleLoadDate}>
                         Load Date
                       </button>
                     </div>
 
-                    <label>Project / Client</label>
-                    <input value={project} onChange={(e) => setProject(e.target.value)} placeholder="Project name" />
-
                     <label>Office In</label>
                     <div className="row">
-                      <input value={officeIn} onChange={(e) => setOfficeIn(e.target.value)} placeholder="09:30" />
-                      <select style={{ width: 80 }} value={officeInAmPm} onChange={(e) => setOfficeInAmPm(e.target.value)}>
-                        <option>AM</option>
-                        <option>PM</option>
-                      </select>
+                      <TimePickerInput
+                        value={officeIn}
+                        onChange={setOfficeIn}
+                        ampm={officeInAmPm}
+                        onAmPmChange={setOfficeInAmPm}
+                        placeholder="09:30"
+                      />
                       <button type="button" className="btn btn-ghost" onClick={() => handleFillNow('office_in')}>
                         Now
                       </button>
@@ -545,11 +711,13 @@ export default function App() {
 
                     <label>Desktop Start</label>
                     <div className="row">
-                      <input value={desktopIn} onChange={(e) => setDesktopIn(e.target.value)} placeholder="09:35" />
-                      <select style={{ width: 80 }} value={desktopInAmPm} onChange={(e) => setDesktopInAmPm(e.target.value)}>
-                        <option>AM</option>
-                        <option>PM</option>
-                      </select>
+                      <TimePickerInput
+                        value={desktopIn}
+                        onChange={setDesktopIn}
+                        ampm={desktopInAmPm}
+                        onAmPmChange={setDesktopInAmPm}
+                        placeholder="09:35"
+                      />
                       <button type="button" className="btn btn-ghost" onClick={() => handleFillNow('desktop_in')}>
                         Now
                       </button>
@@ -557,113 +725,225 @@ export default function App() {
 
                     <label>System Exit</label>
                     <div className="row">
-                      <input value={systemOut} onChange={(e) => setSystemOut(e.target.value)} placeholder="06:30" />
-                      <select style={{ width: 80 }} value={systemOutAmPm} onChange={(e) => setSystemOutAmPm(e.target.value)}>
-                        <option>AM</option>
-                        <option>PM</option>
-                      </select>
+                      <TimePickerInput
+                        value={systemOut}
+                        onChange={setSystemOut}
+                        ampm={systemOutAmPm}
+                        onAmPmChange={setSystemOutAmPm}
+                        placeholder="06:30"
+                      />
                       <button type="button" className="btn btn-ghost" onClick={() => handleFillNow('system_out')}>
                         Now
                       </button>
                     </div>
 
-                    <label>Lunch (Included)</label>
-                    <input value="0.5" readOnly style={{ width: 90 }} />
+                    <label>Lunch Time</label>
+                    <div className="lunch-badge">{lunchWindowLabel} (Idle Paused)</div>
                   </div>
                 </div>
 
-                <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                  <div className="card-header" style={{ marginBottom: 4 }}>
+                <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
+                  <div className="card-header" style={{ marginBottom: 2 }}>
                     <h3 className="card-title">Task Progress & Remarks</h3>
+                    <p className="card-subtitle">Add one or more projects and update your task progress</p>
                   </div>
 
-                  <div className="row">
-                    <label style={{ width: 50 }}>Status</label>
-                    <select value={status} onChange={(e) => setStatus(e.target.value)} style={{ flex: 1 }}>
-                      {['Not Started', 'In Progress', 'Completed', 'On Hold', 'Blocked'].map((s) => (
-                        <option key={s}>{s}</option>
-                      ))}
-                    </select>
-                    <label>Quality</label>
-                    <input style={{ width: 65 }} value={quality} onChange={(e) => setQuality(e.target.value)} placeholder="1-5" />
-                    <label>Prod</label>
-                    <input style={{ width: 65 }} value={productivity} onChange={(e) => setProductivity(e.target.value)} placeholder="1-5" />
-                  </div>
-
-                  <label>Daily Task / Progress</label>
-                  <textarea rows={3} value={task} onChange={(e) => setTask(e.target.value)} />
-
-                  <label>Remarks / Follow-up</label>
-                  <textarea rows={2} value={remarks} onChange={(e) => setRemarks(e.target.value)} />
-
-                  <div className="between" style={{ marginTop: 'auto' }}>
-                    <button type="button" className="btn btn-ghost" onClick={clearWorkForm}>
-                      Clear
-                    </button>
+                  <div>
+                    <label style={{ display: 'block', marginBottom: 5 }}>Project(s)</label>
                     <div className="row">
+                      <input
+                        value={projectDraft}
+                        onChange={(e) => setProjectDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleAddProject();
+                          }
+                        }}
+                        placeholder="Type project name & press Enter or + Add"
+                      />
                       <button
                         type="button"
                         className="btn btn-secondary"
-                        onClick={async () => {
-                          const res = await api.uploadManualScreenshots({ work_date: workDate, project });
-                          setSnap(res.snapshot);
-                          if (res.count > 0) showToast(`Saved ${res.count} screenshot(s)`);
-                        }}
+                        style={{ flexShrink: 0 }}
+                        onClick={() => handleAddProject()}
                       >
-                        Upload Screenshot
-                      </button>
-                      <button type="submit" className="btn btn-primary">
-                        Save Daily Entry
+                        + Add
                       </button>
                     </div>
+                    {projectsList.length > 0 && (
+                      <div className="project-chips">
+                        {projectsList.map((p) => (
+                          <span key={p} className="project-chip">
+                            {p}
+                            <button type="button" onClick={() => handleRemoveProject(p)} title="Remove">
+                              ×
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {recentProjectSuggestions.length > 0 && (
+                      <div className="project-chips">
+                        <span style={{ fontSize: 11, color: 'var(--muted)', alignSelf: 'center' }}>Quick add:</span>
+                        {recentProjectSuggestions.map((p) => (
+                          <button
+                            key={p}
+                            type="button"
+                            className="project-chip suggestion"
+                            onClick={() => handleAddProject(p)}
+                          >
+                            + {p}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
+                    <label style={{ display: 'block', marginBottom: 5 }}>Status</label>
+                    <div className="status-pills-row">
+                      {STATUS_OPTIONS.map((opt) => (
+                        <button
+                          key={opt}
+                          type="button"
+                          className={`status-choice ${status === opt ? 'active' : ''}`}
+                          onClick={() => setStatus(opt)}
+                        >
+                          {opt}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label style={{ display: 'block', marginBottom: 4 }}>Daily Task / Progress</label>
+                    <textarea
+                      rows={3}
+                      value={task}
+                      onChange={(e) => setTask(e.target.value)}
+                      placeholder="Describe work completed or ongoing..."
+                    />
+                  </div>
+
+                  <div>
+                    <label style={{ display: 'block', marginBottom: 4 }}>Remarks / Follow-up</label>
+                    <textarea
+                      rows={2}
+                      value={remarks}
+                      onChange={(e) => setRemarks(e.target.value)}
+                      placeholder="Any blockers or notes for tomorrow..."
+                    />
+                  </div>
+
+                  <div className="between" style={{ marginTop: 'auto', paddingTop: 4 }}>
+                    <button type="button" className="btn btn-ghost" onClick={clearWorkForm}>
+                      {editingRecordId ? 'New Entry / Cancel Edit' : 'Clear Form'}
+                    </button>
+                    <button type="submit" className="btn btn-primary">
+                      {editingRecordId ? 'Update Entry' : 'Save Daily Entry'}
+                    </button>
                   </div>
                 </div>
               </form>
 
               <div className="card">
-                <div className="between" style={{ marginBottom: 10 }}>
+                <div className="between" style={{ marginBottom: 12, flexWrap: 'wrap' }}>
                   <div>
-                    <h3 className="card-title">Saved Daily Entries</h3>
-                    <p className="card-subtitle">Double-click any row to load it into the editor above</p>
+                    <h3 className="card-title">Saved Daily Entries ({filteredRecords.length})</h3>
+                    <p className="card-subtitle">
+                      Save multiple project entries per date, or click Edit to update any row
+                    </p>
                   </div>
-                  <input
-                    style={{ width: 260 }}
-                    placeholder="Filter entries..."
-                    value={workSearch}
-                    onChange={(e) => setWorkSearch(e.target.value)}
-                  />
+                  <div className="row" style={{ flexWrap: 'wrap' }}>
+                    {['All', ...STATUS_OPTIONS].map((st) => (
+                      <button
+                        key={st}
+                        type="button"
+                        className={`status-choice ${statusFilter === st ? 'active' : ''}`}
+                        onClick={() => setStatusFilter(st)}
+                      >
+                        {st}
+                      </button>
+                    ))}
+                    <input
+                      style={{ width: 220 }}
+                      placeholder="Search project or task..."
+                      value={workSearch}
+                      onChange={(e) => setWorkSearch(e.target.value)}
+                    />
+                  </div>
                 </div>
-                <div className="table-wrap" style={{ maxHeight: 240 }}>
+                <div className="table-wrap" style={{ maxHeight: 260 }}>
                   <table>
                     <thead>
                       <tr>
                         <th>Date</th>
-                        <th>Project / Client</th>
+                        <th>Project(s) / Client</th>
                         <th>Office In</th>
                         <th>Desktop Start</th>
                         <th>System Exit</th>
+                        <th>Lunch Time</th>
                         <th>Work Hrs</th>
                         <th>Status</th>
                         <th>Updated By</th>
+                        <th>Action</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {filteredRecords.map((r) => (
-                        <tr key={r.record_id || r.work_date} onDoubleClick={() => applyRecordToForm(r)}>
-                          <td>{r.work_date}</td>
-                          <td>{r.project || '-'}</td>
-                          <td>{r.office_in || '-'}</td>
-                          <td>{r.desktop_in || '-'}</td>
-                          <td>{r.system_out || '-'}</td>
-                          <td>{r.work_hours ?? '-'}</td>
-                          <td>{r.status || '-'}</td>
-                          <td>{r.updated_by || 'employee'}</td>
-                        </tr>
-                      ))}
+                      {filteredRecords.map((r) => {
+                        const projs =
+                          Array.isArray(r.projects) && r.projects.length
+                            ? r.projects
+                            : String(r.project || '')
+                                .split(',')
+                                .map((x) => x.trim())
+                                .filter(Boolean);
+                        return (
+                          <tr
+                            key={r.record_id || `${r.work_date}-${r.project}`}
+                            className={editingRecordId === r.record_id ? 'selected' : ''}
+                            onDoubleClick={() => applyRecordToForm(r)}
+                          >
+                            <td>{r.work_date}</td>
+                            <td>
+                              {projs.length ? (
+                                <div className="project-chips" style={{ marginTop: 0 }}>
+                                  {projs.map((p) => (
+                                    <span key={p} className="project-chip">
+                                      {p}
+                                    </span>
+                                  ))}
+                                </div>
+                              ) : (
+                                '-'
+                              )}
+                            </td>
+                            <td>{r.office_in || '-'}</td>
+                            <td>{r.desktop_in || '-'}</td>
+                            <td>{r.system_out || '-'}</td>
+                            <td>{r.lunch_time || '1:30 PM to 2:30 PM'}</td>
+                            <td>{r.work_hours ?? '-'}</td>
+                            <td>
+                              <span className={`pill ${statusBadgeClass(r.status)}`}>{r.status || '-'}</span>
+                            </td>
+                            <td>{r.updated_by || 'employee'}</td>
+                            <td>
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-xs"
+                                onClick={() => applyRecordToForm(r)}
+                              >
+                                Edit
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
                       {!filteredRecords.length && (
                         <tr>
-                          <td colSpan={8} style={{ textAlign: 'center', color: 'var(--muted)' }}>
-                            No saved entries yet.
+                          <td colSpan={10} style={{ textAlign: 'center', color: 'var(--muted)', padding: 22 }}>
+                            No saved entries match your filter.
                           </td>
                         </tr>
                       )}
@@ -674,108 +954,25 @@ export default function App() {
             </>
           )}
 
-          {activeTab === 'screenshots' && (
-            <>
-              <div className="between">
-                <span style={{ color: 'var(--muted)' }}>
-                  Folder: screenshot/{sanitizeUsername(profile.name)}/
-                </span>
-                <div className="row">
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    onClick={() => selectedShot?.local_path && api.openFilePath(selectedShot.local_path)}
-                  >
-                    Open Full Image
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    onClick={async () => {
-                      const res = await api.uploadManualScreenshots({ work_date: workDate, project });
-                      setSnap(res.snapshot);
-                      if (res.count > 0) showToast(`Saved ${res.count} screenshot(s)`);
-                    }}
-                  >
-                    Upload Screenshot
-                  </button>
-                </div>
-              </div>
-              <div className="two-col" style={{ gridTemplateColumns: '3fr 2fr' }}>
-                <div className="card">
-                  <div className="card-header">
-                    <h3 className="card-title">Captured & Uploaded Screenshots</h3>
-                  </div>
-                  <div className="table-wrap" style={{ maxHeight: 420 }}>
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Captured At</th>
-                          <th>Source</th>
-                          <th>Project</th>
-                          <th>Sync Status</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {(snap.screenshots || []).map((sh) => (
-                          <tr
-                            key={sh.screenshot_id}
-                            className={selectedShotId === sh.screenshot_id ? 'selected' : ''}
-                            onClick={() => setSelectedShotId(sh.screenshot_id)}
-                          >
-                            <td>{sh.captured_at}</td>
-                            <td>{sh.source}</td>
-                            <td>{sh.project || '-'}</td>
-                            <td>{sh.uploaded ? 'Synced' : 'Queued'}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-                <div className="card">
-                  <div className="card-header">
-                    <h3 className="card-title">Preview</h3>
-                  </div>
-                  {previewDataUrl ? (
-                    <div>
-                      <img
-                        src={previewDataUrl}
-                        alt="Preview"
-                        style={{ width: '100%', borderRadius: 6, border: '1px solid var(--border)' }}
-                      />
-                      <div style={{ marginTop: 8, fontSize: 11, color: 'var(--muted)' }}>
-                        {selectedShot?.rel_path}
-                      </div>
-                    </div>
-                  ) : (
-                    <div style={{ padding: 36, textAlign: 'center', color: 'var(--muted)' }}>
-                      Select a screenshot on the left to inspect
-                    </div>
-                  )}
-                </div>
-              </div>
-            </>
-          )}
-
           {activeTab === 'sessions' && (
             <div className="card">
-              <div className="between" style={{ marginBottom: 10 }}>
+              <div className="between" style={{ marginBottom: 12 }}>
                 <div>
                   <h3 className="card-title">Session, Login & Shutdown History</h3>
                   <p className="card-subtitle">
                     Closing the window minimizes to System Tray. PC shutdown/restart logs Logout Time automatically.
                   </p>
                 </div>
+                <span className="pill pill-info">{(snap.sessions || []).length} recorded sessions</span>
               </div>
               <div className="table-wrap" style={{ maxHeight: 460 }}>
                 <table>
                   <thead>
                     <tr>
                       <th>Date</th>
-                      <th>Login At</th>
-                      <th>Logout / Shutdown At</th>
-                      <th>Logout Reason</th>
+                      <th>PC Login Start</th>
+                      <th>System Close</th>
+                      <th>Status / Reason</th>
                       <th>Active (min)</th>
                       <th>Idle (min)</th>
                       <th>Sync</th>
@@ -786,11 +983,19 @@ export default function App() {
                       <tr key={s.session_id}>
                         <td>{s.work_date}</td>
                         <td>{s.login_at}</td>
-                        <td>{s.logout_at || 'Active'}</td>
-                        <td>{s.logout_reason || '-'}</td>
+                        <td>{s.logout_at || <span className="pill pill-success">Active / Running</span>}</td>
+                        <td>
+                          <span className={`pill ${s.logout_reason ? 'pill-info' : 'pill-success'}`}>
+                            {formatSessionReason(s.logout_reason)}
+                          </span>
+                        </td>
                         <td>{(Number(s.active_seconds || 0) / 60).toFixed(1)}</td>
                         <td>{(Number(s.idle_seconds || 0) / 60).toFixed(1)}</td>
-                        <td>{s.sync_status || 'pending'}</td>
+                        <td>
+                          <span className={`pill ${s.sync_status === 'synced' ? 'pill-success' : 'pill-warning'}`}>
+                            {s.sync_status || 'pending'}
+                          </span>
+                        </td>
                       </tr>
                     ))}
                   </tbody>

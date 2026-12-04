@@ -3,39 +3,202 @@ import {
   ADDITIONAL_ADMIN_EMAIL,
   ADMIN_EMAIL,
   ADMIN_PHONE,
-  COMPANY_EMAIL,
   COMPANY_PHONE,
   DESIGNATIONS,
   REPORT_EMAILS,
   todayIso,
   yesterdayIso,
 } from './constants';
-import logoImg from '../assets/tripoly_logo_72_v2.png';
+import { DatePickerInput, TimePickerInput } from './components/Pickers';
+import logoImg from '../assets/tripoly_logo_banner.webp';
 
 const api = window.tripolyAdmin;
 
+const STATUS_OPTIONS = [
+  { value: 'Completed', className: 'status-completed', pillClass: 'pill-ok' },
+  { value: 'In Progress', className: 'status-progress', pillClass: 'pill-blue' },
+  { value: 'Blocked', className: 'status-blocked', pillClass: 'pill-danger' },
+  { value: 'On Leave', className: 'status-leave', pillClass: 'pill-warn' },
+  { value: 'Half Day', className: 'status-half', pillClass: 'pill-muted' },
+];
+
+const POLICY_PRESETS = [
+  { name: 'Strict', desc: '30s idle • 300s shot', idle: 30, shot: 300 },
+  { name: 'Standard', desc: '60s idle • 600s shot', idle: 60, shot: 600 },
+  { name: 'Fast Check', desc: '15s idle • 60s shot', idle: 15, shot: 60 },
+  { name: 'No Captures', desc: '60s idle • 0s shot', idle: 60, shot: 0 },
+];
+
+const PAGE_META = {
+  approvals: {
+    title: 'PC Approvals & Access Control',
+    sub: 'Approve new workstations, inspect device metadata, and manage active access',
+  },
+  employees: {
+    title: 'Employees & Work Logs',
+    sub: 'Manage team roles, per-user policies, and multi-project daily work records',
+  },
+  policy: {
+    title: 'Global Tracking Policy',
+    sub: 'Configure idle detection and background screenshot capture in seconds',
+  },
+  sessions: {
+    title: 'Sessions & Activity Breakdown',
+    sub: 'Inspect active vs idle durations, session ratios, and shutdown events',
+  },
+  screenshots: {
+    title: 'Screenshots Gallery',
+    sub: 'Browse captures by date and employee in Grid or Table mode with full zoom',
+  },
+  reports: {
+    title: 'Reports & Excel Exports',
+    sub: 'Generate Master & per-user Excel workbooks or share formatted summaries',
+  },
+};
+
+function NavIcon({ name }) {
+  switch (name) {
+    case 'approvals':
+      return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+          <path d="M9 12l2 2 4-4" />
+        </svg>
+      );
+    case 'employees':
+      return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+          <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+          <circle cx="9" cy="7" r="4" />
+          <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
+          <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+        </svg>
+      );
+    case 'policy':
+      return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+        </svg>
+      );
+    case 'sessions':
+      return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+          <circle cx="12" cy="12" r="10" />
+          <polyline points="12 6 12 12 16 14" />
+        </svg>
+      );
+    case 'screenshots':
+      return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+          <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+          <circle cx="8.5" cy="8.5" r="1.5" />
+          <polyline points="21 15 16 10 5 21" />
+        </svg>
+      );
+    default:
+      return (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+          <polyline points="14 2 14 8 20 8" />
+          <line x1="16" y1="13" x2="8" y2="13" />
+          <line x1="16" y1="17" x2="8" y2="17" />
+        </svg>
+      );
+  }
+}
+
+function getStatusPillClass(status) {
+  const found = STATUS_OPTIONS.find((s) => s.value === status);
+  return found ? found.pillClass : 'pill-muted';
+}
+
+function getApprovalPill(status) {
+  const s = String(status || '').toLowerCase();
+  if (s === 'approved') return 'pill-ok';
+  if (s === 'pending') return 'pill-warn';
+  if (s === 'rejected' || s === 'disabled') return 'pill-danger';
+  return 'pill-muted';
+}
+
+function getProjectList(rec) {
+  if (Array.isArray(rec?.projects) && rec.projects.length) return rec.projects;
+  return String(rec?.project || '')
+    .split(',')
+    .map((p) => p.trim())
+    .filter(Boolean);
+}
+
+function normalizePolicy(raw) {
+  const src = raw || {};
+  let shotSec = src.screenshot_interval_seconds;
+  if (shotSec === undefined || shotSec === null) {
+    if (src.screenshot_interval_minutes !== undefined && src.screenshot_interval_minutes !== null) {
+      shotSec = Number(src.screenshot_interval_minutes) * 60;
+    } else {
+      shotSec = 600;
+    }
+  }
+  return {
+    idle_threshold_seconds: Math.max(5, Number.parseInt(src.idle_threshold_seconds ?? 60, 10) || 60),
+    screenshot_interval_seconds: Math.max(0, Number.parseInt(shotSec, 10) || 0),
+    pause_screenshots_when_idle: Boolean(src.pause_screenshots_when_idle ?? true),
+    shift_start_time: String(src.shift_start_time || '09:30'),
+    shift_cutoff_time: String(src.shift_cutoff_time || '19:00'),
+    lunch_start_time: String(src.lunch_start_time || '13:30'),
+    lunch_end_time: String(src.lunch_end_time || '14:30'),
+  };
+}
+
+function formatSessionReason(reason) {
+  if (!reason) return 'Active / Running';
+  if (reason === 'system_close' || reason === 'shutdown' || reason === 'recovered_power_loss') {
+    return 'System Close';
+  }
+  if (reason === 'manual_logout') return 'Manual Logout';
+  if (reason === 'day_rollover') return 'Day Rollover';
+  return reason;
+}
+
+function fmtDuration(sec) {
+  const s = Math.max(0, Number(sec || 0));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rem = Math.floor(s % 60);
+  return `${String(h).padStart(2, '0')}h ${String(m).padStart(2, '0')}m ${String(rem).padStart(2, '0')}s`;
+}
+
 function SplitAuthLayout({ subtitle, children }) {
   return (
-    <div className="split-shell">
-      <aside className="brand-panel">
+    <div className="auth-shell">
+      <aside className="auth-hero">
         <div>
-          <img src={logoImg} alt="TRIPOLY" className="brand-logo" />
-          <h1 className="brand-title">TRIPOLY STUDIO</h1>
-          <div className="brand-sub">{subtitle}</div>
-          <div className="brand-divider" />
-          <ul className="brand-bullets">
-            <li>✓ Approve & revoke workstation PC IDs</li>
-            <li>✓ Live global & per-employee tracking policy</li>
-            <li>✓ View & edit employee work records</li>
-            <li>✓ Screenshot gallery & Excel exports</li>
-          </ul>
+          <span className="auth-hero-badge">{subtitle}</span>
+          <div style={{ marginTop: 18, maxWidth: 270 }}>
+            <div className="brand-logo-box">
+              <img src={logoImg} alt="TriPoly Studio" className="brand-wordmark" />
+            </div>
+            <div style={{ color: '#93c5fd', fontSize: 13, marginTop: 10, fontWeight: 600 }}>
+              Enterprise Workforce Control Center
+            </div>
+          </div>
+          <p>
+            Manage registered employee workstations, live idle &amp; screenshot seconds policies, multi-project daily
+            work logs, and automated Excel reports.
+          </p>
+          <div className="auth-feature-list">
+            <div className="auth-feature-item">✓ One-click PC ID approvals &amp; workstation revocation</div>
+            <div className="auth-feature-item">✓ Seconds-granular global &amp; per-employee policies</div>
+            <div className="auth-feature-item">✓ Multi-project daily logs with Calendar &amp; Watch pickers</div>
+            <div className="auth-feature-item">✓ VPS Screenshot Gallery &amp; Master Excel generation</div>
+          </div>
         </div>
-        <div className="brand-footer">
+        <div style={{ fontSize: 12, color: '#94a3b8' }}>
           <div>Admin: {ADMIN_EMAIL}</div>
-          <div>Phone: {COMPANY_PHONE}</div>
+          <div style={{ marginTop: 3 }}>Support: {COMPANY_PHONE}</div>
         </div>
       </aside>
-      <main className="split-main">{children}</main>
+      <main className="auth-form-pane">{children}</main>
     </div>
   );
 }
@@ -48,18 +211,24 @@ export default function App() {
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [authError, setAuthError] = useState('');
-  const [toast, setToast] = useState('');
+  const [toast, setToast] = useState({ text: '', isError: false });
+  const [isRefreshing, setIsRefreshing] = useState(false);
 
   const [activePage, setActivePage] = useState('approvals');
   const [employees, setEmployees] = useState([]);
   const [records, setRecords] = useState([]);
   const [sessions, setSessions] = useState([]);
+  const [allSessions, setAllSessions] = useState([]);
   const [screenshots, setScreenshots] = useState([]);
+  const [allScreenshots, setAllScreenshots] = useState([]);
   const [policy, setPolicy] = useState({
     idle_threshold_seconds: 60,
-    screenshot_interval_minutes: 10,
+    screenshot_interval_seconds: 600,
     pause_screenshots_when_idle: true,
+    shift_start_time: '09:30',
     shift_cutoff_time: '19:00',
+    lunch_start_time: '13:30',
+    lunch_end_time: '14:30',
   });
 
   // Page 1: Approvals
@@ -70,16 +239,25 @@ export default function App() {
   // Page 2: Employees & Work Data
   const [empSearch, setEmpSearch] = useState('');
   const [selectedEmpId, setSelectedEmpId] = useState('');
+  const [empDetailTab, setEmpDetailTab] = useState('work');
+  const [empSubDate, setEmpSubDate] = useState('');
+  const [recordStatusFilter, setRecordStatusFilter] = useState('all');
+  const [recordSearch, setRecordSearch] = useState('');
   const [editEmpModal, setEditEmpModal] = useState(null);
   const [workModal, setWorkModal] = useState(null);
 
   // Page 4: Sessions
   const [sessDate, setSessDate] = useState(todayIso());
+  const [sessEmpId, setSessEmpId] = useState('');
 
   // Page 5: Screenshots
   const [shotDate, setShotDate] = useState(todayIso());
+  const [shotEmpId, setShotEmpId] = useState('');
+  const [shotViewMode, setShotViewMode] = useState('grid');
   const [selectedShotId, setSelectedShotId] = useState('');
   const [shotPreviewUrl, setShotPreviewUrl] = useState('');
+  const [shotThumbs, setShotThumbs] = useState({});
+  const [lightboxOpen, setLightboxOpen] = useState(false);
 
   // Page 6: Reports & Excel
   const [excelDir, setExcelDir] = useState('');
@@ -91,81 +269,114 @@ export default function App() {
   const [pwModalOpen, setPwModalOpen] = useState(false);
   const [newAdminPw, setNewAdminPw] = useState('');
 
-  const showToast = (msg) => {
-    setToast(msg);
-    setTimeout(() => setToast(''), 3200);
-  };
+  const showToast = useCallback((msg, isError = false) => {
+    setToast({ text: String(msg || ''), isError });
+    setTimeout(() => setToast({ text: '', isError: false }), 3400);
+  }, []);
 
   const refreshAll = useCallback(async () => {
+    setIsRefreshing(true);
     try {
       const data = await api.fetchDashboardData();
-      setEmployees(data.employees || []);
+      const empList = data.employees || [];
+      setEmployees(empList);
+      setSelectedEmpId((prev) =>
+        prev && empList.some((e) => e.employee_id === prev) ? prev : empList[0]?.employee_id || ''
+      );
       setRecords(data.records || []);
-      setSessions(data.sessions || []);
-      setScreenshots(data.screenshots || []);
-      if (data.policy) setPolicy(data.policy);
+      const sessList = data.sessions || [];
+      setSessions(sessList);
+      setAllSessions(sessList);
+      const shotList = data.screenshots || [];
+      setScreenshots(shotList);
+      setAllScreenshots(shotList);
+      setSelectedShotId((prev) =>
+        prev && shotList.some((s) => s.screenshot_id === prev) ? prev : shotList[0]?.screenshot_id || ''
+      );
+      if (data.policy) setPolicy(normalizePolicy(data.policy));
     } catch (err) {
-      if (String(err.message || '').includes('Invalid or expired') || String(err.message || '').includes('401')) {
-        await api.logout();
-        setLoggedIn(false);
-      } else {
-        showToast(err.message || 'Failed to load dashboard data');
-      }
+      showToast(err.message || 'Refresh failed', true);
+    } finally {
+      setIsRefreshing(false);
     }
-  }, []);
+  }, [showToast]);
 
   useEffect(() => {
     (async () => {
-      const settings = await api.getSettings();
-      if (settings.server_url) setServerUrl(settings.server_url);
-      if (settings.excel_output_dir) setExcelDir(settings.excel_output_dir);
-
-      if (settings.admin_token) {
-        try {
-          const data = await api.fetchDashboardData();
-          setEmployees(data.employees || []);
-          setRecords(data.records || []);
-          setSessions(data.sessions || []);
-          setScreenshots(data.screenshots || []);
-          if (data.policy) setPolicy(data.policy);
-          setLoggedIn(true);
-          setAuthReady(true);
-          return;
-        } catch {
-          await api.logout();
-        }
-      }
-
       try {
-        const h = await api.checkHealth(settings.server_url);
-        setAdminConfigured(Boolean(h.admin_configured));
-      } catch {
-        setAdminConfigured(true);
+        const st = await api.getSettings();
+        if (st.server_url) setServerUrl(st.server_url);
+        setExcelDir(st.excel_output_dir || '');
+        if (st.server_url) {
+          try {
+            const h = await api.checkHealth(st.server_url);
+            setAdminConfigured(Boolean(h.admin_configured));
+          } catch {
+            // offline until checked
+          }
+        }
+        if (st.admin_token) {
+          try {
+            await refreshAll();
+            setLoggedIn(true);
+          } catch {
+            setLoggedIn(false);
+          }
+        }
+      } finally {
+        setAuthReady(true);
       }
-      setAuthReady(true);
     })();
-  }, []);
+  }, [refreshAll]);
+
+  useEffect(() => {
+    if (!loggedIn) return undefined;
+    const id = setInterval(() => {
+      refreshAll();
+    }, 30000);
+    return () => clearInterval(id);
+  }, [loggedIn, refreshAll]);
 
   useEffect(() => {
     if (!selectedShotId) {
       setShotPreviewUrl('');
       return;
     }
+    if (shotThumbs[selectedShotId]) {
+      setShotPreviewUrl(shotThumbs[selectedShotId]);
+      return;
+    }
     api
       .fetchScreenshotDataUrl(selectedShotId)
-      .then((url) => setShotPreviewUrl(url))
+      .then((url) => {
+        setShotPreviewUrl(url);
+        if (url) {
+          setShotThumbs((prev) => ({ ...prev, [selectedShotId]: url }));
+        }
+      })
       .catch(() => setShotPreviewUrl(''));
-  }, [selectedShotId]);
+  }, [selectedShotId, shotThumbs]);
 
   const kpis = useMemo(() => {
     const today = todayIso();
     const pendingCnt = employees.filter((e) => e.approval_status === 'pending').length;
     const approvedCnt = employees.filter((e) => e.approval_status === 'approved').length;
+    const rejectedCnt = employees.filter((e) => e.approval_status === 'rejected').length;
+    const disabledCnt = employees.filter((e) => e.approval_status === 'disabled').length;
     const todaySess = sessions.filter((s) => s.work_date === today);
     const actH = todaySess.reduce((acc, s) => acc + Number(s.active_seconds || 0), 0) / 3600;
     const idleH = todaySess.reduce((acc, s) => acc + Number(s.idle_seconds || 0), 0) / 3600;
     const todayShots = screenshots.filter((sh) => sh.work_date === today).length;
-    return { pendingCnt, approvedCnt, todaySessCount: todaySess.length, actH, idleH, todayShots };
+    return {
+      pendingCnt,
+      approvedCnt,
+      rejectedCnt,
+      disabledCnt,
+      todaySessCount: todaySess.length,
+      actH,
+      idleH,
+      todayShots,
+    };
   }, [employees, sessions, screenshots]);
 
   const filteredRequests = useMemo(() => {
@@ -189,24 +400,153 @@ export default function App() {
 
   const filteredEmployees = useMemo(() => {
     const q = empSearch.trim().toLowerCase();
-    if (!q) return employees;
-    return employees.filter((e) =>
+    const sorted = [...employees].sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+    if (!q) return sorted;
+    return sorted.filter((e) =>
       `${e.name || ''} ${e.role || ''} ${e.pc_id || ''}`.toLowerCase().includes(q)
     );
   }, [employees, empSearch]);
 
+  const selectedEmployee = useMemo(
+    () => employees.find((e) => e.employee_id === selectedEmpId) || filteredEmployees[0] || null,
+    [employees, selectedEmpId, filteredEmployees]
+  );
+
+  const selectedEmpRecords = useMemo(() => {
+    if (!selectedEmployee) return [];
+    const q = recordSearch.trim().toLowerCase();
+    return records.filter((r) => {
+      if (r.employee_id !== selectedEmployee.employee_id) return false;
+      if (recordStatusFilter !== 'all' && r.status !== recordStatusFilter) return false;
+      if (!q) return true;
+      return `${r.work_date || ''} ${r.project || ''} ${r.task || ''} ${r.remarks || ''}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [records, selectedEmployee, recordStatusFilter, recordSearch]);
+
+  const selectedEmpSessions = useMemo(() => {
+    if (!selectedEmployee) return [];
+    return allSessions.filter((s) => {
+      if (s.employee_id !== selectedEmployee.employee_id) return false;
+      if (empSubDate && s.work_date !== empSubDate) return false;
+      return true;
+    });
+  }, [allSessions, selectedEmployee, empSubDate]);
+
+  const selectedEmpScreenshots = useMemo(() => {
+    if (!selectedEmployee) return [];
+    return allScreenshots.filter((sh) => {
+      if (sh.employee_id !== selectedEmployee.employee_id) return false;
+      if (empSubDate && sh.work_date !== empSubDate) return false;
+      return true;
+    });
+  }, [allScreenshots, selectedEmployee, empSubDate]);
+
+  const selectedEmpStats = useMemo(() => {
+    if (!selectedEmployee) return { recCount: 0, sessCount: 0, shotCount: 0, actH: 0, idleH: 0 };
+    const eId = selectedEmployee.employee_id;
+    const eRecs = records.filter((r) => r.employee_id === eId);
+    const eSess = allSessions.filter((s) => s.employee_id === eId);
+    const eShots = allScreenshots.filter((sh) => sh.employee_id === eId);
+    const actH = eSess.reduce((acc, s) => acc + Number(s.active_seconds || 0), 0) / 3600;
+    const idleH = eSess.reduce((acc, s) => acc + Number(s.idle_seconds || 0), 0) / 3600;
+    return {
+      recCount: eRecs.length,
+      sessCount: eSess.length,
+      shotCount: eShots.length,
+      actH,
+      idleH,
+    };
+  }, [selectedEmployee, records, allSessions, allScreenshots]);
+
+  useEffect(() => {
+    let targetList = [];
+    if (activePage === 'screenshots' && shotViewMode === 'grid') {
+      targetList = screenshots.slice(0, 24);
+    } else if (activePage === 'employees' && empDetailTab === 'screenshots') {
+      targetList = selectedEmpScreenshots.slice(0, 24);
+    }
+    if (!targetList.length) return;
+    let cancelled = false;
+    const missing = targetList.filter((sh) => !shotThumbs[sh.screenshot_id]);
+    if (!missing.length) return;
+    (async () => {
+      for (const sh of missing) {
+        if (cancelled) break;
+        try {
+          const url = await api.fetchScreenshotDataUrl(sh.screenshot_id);
+          if (!cancelled && url) {
+            setShotThumbs((prev) => ({ ...prev, [sh.screenshot_id]: url }));
+          }
+        } catch {
+          // ignore individual thumbnail fetch error
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [activePage, shotViewMode, screenshots, empDetailTab, selectedEmpScreenshots, shotThumbs]);
+
+  const activeLightboxPool = useMemo(
+    () => (activePage === 'employees' ? selectedEmpScreenshots : screenshots),
+    [activePage, selectedEmpScreenshots, screenshots]
+  );
+
+  const selectedShotIndex = useMemo(
+    () => activeLightboxPool.findIndex((sh) => sh.screenshot_id === selectedShotId),
+    [activeLightboxPool, selectedShotId]
+  );
+
+  const selectedShot = useMemo(
+    () =>
+      selectedShotIndex >= 0
+        ? activeLightboxPool[selectedShotIndex]
+        : allScreenshots.find((sh) => sh.screenshot_id === selectedShotId) || null,
+    [activeLightboxPool, selectedShotIndex, allScreenshots, selectedShotId]
+  );
+
+  const stepSelectedShot = useCallback(
+    (delta) => {
+      if (!activeLightboxPool.length) return;
+      const cur = selectedShotIndex >= 0 ? selectedShotIndex : 0;
+      const next = (cur + delta + activeLightboxPool.length) % activeLightboxPool.length;
+      setSelectedShotId(activeLightboxPool[next].screenshot_id);
+    },
+    [activeLightboxPool, selectedShotIndex]
+  );
+
+  useEffect(() => {
+    if (!lightboxOpen) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') setLightboxOpen(false);
+      else if (e.key === 'ArrowRight') stepSelectedShot(1);
+      else if (e.key === 'ArrowLeft') stepSelectedShot(-1);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [lightboxOpen, stepSelectedShot]);
+
   if (!authReady) {
-    return <div style={{ padding: 30 }}>Connecting to TRIPOLY Server...</div>;
+    return (
+      <div style={{ display: 'flex', height: '100%', alignItems: 'center', justifyContent: 'center', fontWeight: 700 }}>
+        Connecting to TRIPOLY Server...
+      </div>
+    );
   }
 
   // ---- Login / First-time Setup ----
   if (!loggedIn) {
-    const handleCheckServer = async () => {
+    const handleCheckServer = async (overrideUrl = null) => {
+      const targetUrl = typeof overrideUrl === 'string' ? overrideUrl : serverUrl;
       setAuthError('');
       try {
-        const h = await api.checkHealth(serverUrl);
+        const h = await api.checkHealth(targetUrl);
         setAdminConfigured(Boolean(h.admin_configured));
-        showToast(h.admin_configured ? 'Server connected — enter Admin password' : 'Server connected — create Admin password');
+        showToast(
+          h.admin_configured ? 'Server connected — enter Admin password' : 'Server connected — create Admin password'
+        );
       } catch (err) {
         setAuthError(err.message || 'Cannot reach server');
       }
@@ -240,26 +580,55 @@ export default function App() {
 
     return (
       <SplitAuthLayout subtitle="ADMIN CONSOLE">
-        <div className="card" style={{ width: '100%', maxWidth: 520 }}>
-          <div className="card-header">
-            <h2 className="card-title">{adminConfigured ? 'Admin Sign In' : 'First-Time Admin Setup'}</h2>
-            <p className="card-subtitle">
-              {adminConfigured
-                ? 'Connect to your VPS API to manage employees, policies, and reports.'
-                : 'Create your Admin console password (minimum 8 characters).'}
-            </p>
-          </div>
+        <div className="auth-card">
+          <h2>{adminConfigured ? 'Admin Sign In' : 'First-Time Admin Setup'}</h2>
+          <p className="card-sub" style={{ marginBottom: 18 }}>
+            {adminConfigured
+              ? 'Sign in to manage workstations, tracking policies, and Excel reports.'
+              : 'Create your Admin console password (minimum 8 characters).'}
+          </p>
 
-          <form onSubmit={handleAuthSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <div className="form-grid" style={{ gridTemplateColumns: '140px 1fr' }}>
-              <label>VPS Server URL</label>
-              <div className="row">
-                <input value={serverUrl} onChange={(e) => setServerUrl(e.target.value)} required />
-                <button type="button" className="btn btn-secondary" onClick={handleCheckServer}>
+          <form onSubmit={handleAuthSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div className="field">
+              <label>Server URL</label>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input
+                  style={{ flex: 1 }}
+                  value={serverUrl}
+                  onChange={(e) => setServerUrl(e.target.value)}
+                  required
+                />
+                <button type="button" className="btn btn-ghost" onClick={() => handleCheckServer()}>
                   Check
                 </button>
               </div>
+              <div className="filter-pills-row" style={{ marginTop: 4 }}>
+                <button
+                  type="button"
+                  className={`filter-pill ${serverUrl === 'http://127.0.0.1:8000' ? 'active' : ''}`}
+                  onClick={() => {
+                    const local = 'http://127.0.0.1:8000';
+                    setServerUrl(local);
+                    handleCheckServer(local);
+                  }}
+                >
+                  Local Test (127.0.0.1:8000)
+                </button>
+                <button
+                  type="button"
+                  className={`filter-pill ${serverUrl === 'https://employee-api.theboxsync.com' ? 'active' : ''}`}
+                  onClick={() => {
+                    const vps = 'https://employee-api.theboxsync.com';
+                    setServerUrl(vps);
+                    handleCheckServer(vps);
+                  }}
+                >
+                  Live VPS
+                </button>
+              </div>
+            </div>
 
+            <div className="field">
               <label>{adminConfigured ? 'Admin Password' : 'New Password'}</label>
               <input
                 type="password"
@@ -267,59 +636,60 @@ export default function App() {
                 onChange={(e) => setPassword(e.target.value)}
                 required
               />
-
-              {!adminConfigured && (
-                <>
-                  <label>Confirm Password</label>
-                  <input
-                    type="password"
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    required
-                  />
-                </>
-              )}
             </div>
+
+            {!adminConfigured && (
+              <div className="field">
+                <label>Confirm Password</label>
+                <input
+                  type="password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  required
+                />
+              </div>
+            )}
 
             {authError && <div className="pill pill-danger">{authError}</div>}
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-              <button type="submit" className="btn btn-primary">
-                {adminConfigured ? 'Sign In →' : 'Create Admin Password →'}
-              </button>
-            </div>
+            <button type="submit" className="btn btn-primary" style={{ marginTop: 4 }}>
+              {adminConfigured ? 'Sign In →' : 'Create Admin Password →'}
+            </button>
           </form>
         </div>
-        {toast && <div className="toast">{toast}</div>}
+        {toast.text && <div className={`toast ${toast.isError ? 'error' : ''}`}>{toast.text}</div>}
       </SplitAuthLayout>
     );
   }
 
   // ---- Handlers ----
   const handleApprove = async (empId) => {
-    if (!empId) return showToast('Select a device request first');
+    if (!empId) return showToast('Select a device request first', true);
     try {
       await api.approveEmployee(empId);
       await refreshAll();
       showToast('Employee PC approved');
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, true);
     }
   };
 
   const handleReject = async (empId, mode) => {
-    if (!empId) return showToast('Select a device request first');
+    if (!empId) return showToast('Select a device request first', true);
     try {
       await api.rejectEmployee(empId, mode);
       await refreshAll();
       showToast(`Access marked as ${mode}`);
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, true);
     }
   };
 
   const openEditEmployeeModal = (emp) => {
     const ov = emp.policy_override || {};
+    const shotSec =
+      ov.screenshot_interval_seconds ??
+      (ov.screenshot_interval_minutes !== undefined ? Number(ov.screenshot_interval_minutes) * 60 : 600);
     setEditEmpModal({
       employee_id: emp.employee_id,
       name: emp.name || '',
@@ -327,48 +697,57 @@ export default function App() {
       pc_id: emp.pc_id || '',
       useOverride: Boolean(emp.policy_override),
       idle_threshold_seconds: String(ov.idle_threshold_seconds ?? 60),
-      screenshot_interval_minutes: String(ov.screenshot_interval_minutes ?? 10),
+      screenshot_interval_seconds: String(shotSec),
     });
   };
 
   const openWorkModal = (empId, initialRec = null) => {
     const emp = employees.find((e) => e.employee_id === empId);
-    if (!emp) return showToast('Select an employee first');
+    if (!emp) return showToast('Select an employee first', true);
     const r = initialRec || {};
+    const parsedProjects = getProjectList(r);
     setWorkModal({
+      record_id: r.record_id || '',
       employee_id: emp.employee_id,
       employee_name: emp.name,
       work_date: r.work_date || todayIso(),
-      project: r.project || '',
+      projects: parsedProjects,
+      projectDraft: '',
       office_in: r.office_in || '',
       desktop_in: r.desktop_in || '',
       system_out: r.system_out || '',
+      lunch_time: r.lunch_time || '1:30 PM to 2:30 PM',
       work_hours: r.work_hours ?? '',
       status: r.status || 'Completed',
-      quality: r.quality || '',
-      productivity: r.productivity || '',
       task: r.task || '',
       remarks: r.remarks || '',
     });
   };
 
-  const loadSessionsByDate = async (dateVal) => {
+  const loadSessions = async (dateVal = sessDate, empIdVal = sessEmpId) => {
     setSessDate(dateVal);
+    setSessEmpId(empIdVal);
     try {
-      const list = await api.listSessions({ workDate: dateVal.trim() });
+      const list = await api.listSessions({ workDate: String(dateVal || '').trim(), employeeId: empIdVal || '' });
       setSessions(list);
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, true);
     }
   };
 
-  const loadScreenshotsByDate = async (dateVal) => {
+  const loadScreenshots = async (dateVal = shotDate, empIdVal = shotEmpId) => {
     setShotDate(dateVal);
+    setShotEmpId(empIdVal);
     try {
-      const list = await api.listScreenshots({ workDate: dateVal.trim() });
+      const list = await api.listScreenshots({ workDate: String(dateVal || '').trim(), employeeId: empIdVal || '' });
       setScreenshots(list);
+      if (list.length > 0 && !list.some((s) => s.screenshot_id === selectedShotId)) {
+        setSelectedShotId(list[0].screenshot_id);
+      } else if (list.length === 0) {
+        setSelectedShotId('');
+      }
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, true);
     }
   };
 
@@ -379,9 +758,7 @@ export default function App() {
       api.listSessions({ workDate: repDate, employeeId: empId }),
       api.listScreenshots({ workDate: repDate, employeeId: empId }),
     ]);
-    const recList = records.filter(
-      (r) => r.work_date === repDate && (!empId || r.employee_id === empId)
-    );
+    const recList = records.filter((r) => r.work_date === repDate && (!empId || r.employee_id === empId));
 
     const lines = [
       'TRIPOLY STUDIO — DAILY ATTENDANCE, IDLE & WORK REPORT',
@@ -391,7 +768,7 @@ export default function App() {
     const targetEmps = emp ? [emp] : [...employees].sort((a, b) => String(a.name).localeCompare(String(b.name)));
     for (const e of targetEmps) {
       const eSess = sessList.filter((s) => s.employee_id === e.employee_id);
-      const eRec = recList.find((r) => r.employee_id === e.employee_id);
+      const eRecs = recList.filter((r) => r.employee_id === e.employee_id);
       const eShots = shotList.filter((sh) => sh.employee_id === e.employee_id);
       const actH = (eSess.reduce((a, s) => a + Number(s.active_seconds || 0), 0) / 3600).toFixed(2);
       const idleH = (eSess.reduce((a, s) => a + Number(s.idle_seconds || 0), 0) / 3600).toFixed(2);
@@ -400,9 +777,12 @@ export default function App() {
       for (const s of eSess) {
         lines.push(`  - Login: ${s.login_at} | Logout: ${s.logout_at || 'Active'} (${s.logout_reason || '-'})`);
       }
-      if (eRec) {
-        lines.push(`  Work: ${eRec.project || '-'} | Status: ${eRec.status} | Hours: ${eRec.work_hours ?? '-'}`);
-        lines.push(`  Task: ${eRec.task || '-'}`);
+      for (const r of eRecs) {
+        const projStr = getProjectList(r).join(', ') || '-';
+        lines.push(
+          `  Work [${projStr}]: Status=${r.status} | Hours=${r.work_hours ?? '-'} | Lunch=${r.lunch_time || '1:30 PM to 2:30 PM'}`
+        );
+        lines.push(`  Task: ${r.task || '-'}`);
       }
       lines.push('-'.repeat(74));
     }
@@ -410,599 +790,1416 @@ export default function App() {
     setRepText(lines.join('\n'));
   };
 
+  const pageMeta = PAGE_META[activePage] || PAGE_META.approvals;
+
   return (
-    <div className="app-shell">
+    <div className="split-shell">
       <aside className="sidebar">
-        <div className="sidebar-brand">
-          <img src={logoImg} alt="TRIPOLY" />
-          <div>
-            <div style={{ fontWeight: 700, fontSize: 14 }}>TRIPOLY ADMIN</div>
-            <div style={{ fontSize: 11, color: '#60a5fa' }}>Control Center</div>
+        <div className="brand-card">
+          <div className="brand-logo-box">
+            <img src={logoImg} alt="TriPoly Studio" className="brand-wordmark" />
           </div>
         </div>
 
-        <nav className="sidebar-nav">
-          <button
-            type="button"
-            className={`nav-item ${activePage === 'approvals' ? 'active' : ''}`}
-            onClick={() => setActivePage('approvals')}
-          >
-            <span>PC Approvals</span>
-            {kpis.pendingCnt > 0 && <span className="badge">{kpis.pendingCnt}</span>}
-          </button>
-          <button
-            type="button"
-            className={`nav-item ${activePage === 'employees' ? 'active' : ''}`}
-            onClick={() => setActivePage('employees')}
-          >
-            <span>Employees & Work</span>
-          </button>
-          <button
-            type="button"
-            className={`nav-item ${activePage === 'policy' ? 'active' : ''}`}
-            onClick={() => setActivePage('policy')}
-          >
-            <span>Tracking Policy</span>
-          </button>
-          <button
-            type="button"
-            className={`nav-item ${activePage === 'sessions' ? 'active' : ''}`}
-            onClick={() => setActivePage('sessions')}
-          >
-            <span>Sessions & Shutdowns</span>
-          </button>
-          <button
-            type="button"
-            className={`nav-item ${activePage === 'screenshots' ? 'active' : ''}`}
-            onClick={() => setActivePage('screenshots')}
-          >
-            <span>Screenshots Gallery</span>
-          </button>
-          <button
-            type="button"
-            className={`nav-item ${activePage === 'reports' ? 'active' : ''}`}
-            onClick={() => setActivePage('reports')}
-          >
-            <span>Excel & Reports</span>
-          </button>
+        <nav className="nav-list">
+          {[
+            { id: 'approvals', label: 'PC Approvals', badge: kpis.pendingCnt },
+            { id: 'employees', label: 'Employees & Work' },
+            { id: 'policy', label: 'Tracking Policy' },
+            { id: 'sessions', label: 'Sessions & Shutdowns' },
+            { id: 'screenshots', label: 'Screenshots Gallery' },
+            { id: 'reports', label: 'Reports & Excel' },
+          ].map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={`nav-item ${activePage === item.id ? 'active' : ''}`}
+              onClick={() => setActivePage(item.id)}
+            >
+              <span className="nav-item-main">
+                <NavIcon name={item.id} />
+                <span>{item.label}</span>
+              </span>
+              {item.badge > 0 && <span className="nav-badge">{item.badge}</span>}
+            </button>
+          ))}
         </nav>
 
-        <div className="sidebar-footer">
+        <div className="sidebar-foot">
+          <div className="server-chip">
+            <div style={{ fontSize: 10, color: '#94a3b8', textTransform: 'uppercase', fontWeight: 700 }}>
+              Connected Server
+            </div>
+            <div style={{ marginTop: 2 }}>{serverUrl}</div>
+          </div>
           <button
             type="button"
-            className="btn btn-secondary"
-            style={{ justifyContent: 'center' }}
-            onClick={() => setPwModalOpen(true)}
+            className="sidebar-btn"
+            onClick={() => {
+              setNewAdminPw('');
+              setPwModalOpen(true);
+            }}
           >
-            Change Password
+            Change Admin Password
           </button>
           <button
             type="button"
-            className="btn btn-danger"
-            style={{ justifyContent: 'center' }}
+            className="sidebar-btn danger"
             onClick={async () => {
               await api.logout();
               setLoggedIn(false);
             }}
           >
-            Sign Out
+            Logout Console
           </button>
         </div>
       </aside>
 
-      <div className="main-area">
+      <div className="main-wrap">
         <header className="topbar">
-          <div>
-            <strong>{serverUrl}</strong>
+          <div className="topbar-left">
+            <h1 className="page-heading">{pageMeta.title}</h1>
+            <div className="page-sub">{pageMeta.sub}</div>
           </div>
-          <button type="button" className="btn btn-primary" onClick={refreshAll}>
-            Refresh All Data
-          </button>
+          <div className="topbar-right">
+            <span className="pill pill-ok">
+              <span className="pulse-dot" />
+              VPS Connected
+            </span>
+            <span className="pill pill-blue">
+              Shift: {policy.shift_start_time || '09:30'}–{policy.shift_cutoff_time || '19:00'} •{' '}
+              {policy.idle_threshold_seconds}s idle /{' '}
+              {Number(policy.screenshot_interval_seconds) > 0
+                ? `${policy.screenshot_interval_seconds}s shot`
+                : 'shots off'}
+            </span>
+            <button type="button" className="btn btn-primary btn-sm" onClick={refreshAll} disabled={isRefreshing}>
+              {isRefreshing ? 'Refreshing...' : '↻ Refresh Data'}
+            </button>
+          </div>
         </header>
 
-        <div className="content-scroll">
+        <main className="content">
+          {/* Interactive KPI Summary Cards */}
           <div className="kpi-grid">
-            <div className="kpi-card" style={{ borderTopColor: kpis.pendingCnt ? 'var(--warning)' : 'var(--success)' }}>
-              <div className="kpi-label">Pending Approvals</div>
-              <div className="kpi-value">{kpis.pendingCnt}</div>
-              <div className="kpi-sub">{kpis.pendingCnt ? 'Action needed' : 'All requests reviewed'}</div>
-            </div>
-            <div className="kpi-card">
-              <div className="kpi-label">Approved Workstations</div>
-              <div className="kpi-value">{kpis.approvedCnt}</div>
-              <div className="kpi-sub">{employees.length} total registered PCs</div>
-            </div>
-            <div className="kpi-card" style={{ borderTopColor: 'var(--success)' }}>
-              <div className="kpi-label">Active / Idle Today</div>
-              <div className="kpi-value">
-                {kpis.actH.toFixed(1)}h / {kpis.idleH.toFixed(1)}h
+            <button
+              type="button"
+              className="kpi-card accent-amber clickable"
+              onClick={() => {
+                setActivePage('approvals');
+                setReqFilter(kpis.pendingCnt > 0 ? 'pending' : 'all');
+              }}
+            >
+              <div className="kpi-top">
+                <span className="kpi-label">Pending PC Approvals</span>
+                <span className={`pill ${kpis.pendingCnt > 0 ? 'pill-warn' : 'pill-ok'}`}>
+                  {kpis.pendingCnt > 0 ? 'Action Needed' : 'All Clear'}
+                </span>
               </div>
-              <div className="kpi-sub">{kpis.todaySessCount} session(s) today</div>
-            </div>
-            <div className="kpi-card">
-              <div className="kpi-label">Screenshots Today</div>
+              <div className="kpi-value">{kpis.pendingCnt}</div>
+              <div className="kpi-sub">Click to review pending PC requests →</div>
+            </button>
+
+            <button
+              type="button"
+              className="kpi-card accent-green clickable"
+              onClick={() => setActivePage('employees')}
+            >
+              <div className="kpi-top">
+                <span className="kpi-label">Approved Employees</span>
+                <span className="pill pill-ok">Active Roster</span>
+              </div>
+              <div className="kpi-value">
+                {kpis.approvedCnt} / {employees.length}
+              </div>
+              <div className="kpi-sub">Click to manage roster &amp; work logs →</div>
+            </button>
+
+            <button
+              type="button"
+              className="kpi-card accent-blue clickable"
+              onClick={() => setActivePage('sessions')}
+            >
+              <div className="kpi-top">
+                <span className="kpi-label">Tracked Hours Today</span>
+                <span className="pill pill-blue">{kpis.todaySessCount} sessions</span>
+              </div>
+              <div className="kpi-value">{kpis.actH.toFixed(1)} hrs</div>
+              <div className="kpi-sub">Idle today: {kpis.idleH.toFixed(1)} hrs →</div>
+            </button>
+
+            <button
+              type="button"
+              className="kpi-card accent-purple clickable"
+              onClick={() => setActivePage('screenshots')}
+            >
+              <div className="kpi-top">
+                <span className="kpi-label">Captures Today</span>
+                <span className="pill pill-muted">VPS Storage</span>
+              </div>
               <div className="kpi-value">{kpis.todayShots}</div>
-              <div className="kpi-sub">Date: {todayIso()}</div>
-            </div>
+              <div className="kpi-sub">Open Screenshot Gallery →</div>
+            </button>
           </div>
 
+          {/* PAGE 1: PC APPROVALS */}
           {activePage === 'approvals' && (
             <div className="card">
-              <div className="between" style={{ marginBottom: 12 }}>
-                <div className="row">
-                  <input
-                    style={{ width: 230 }}
-                    placeholder="Search name, PC ID, IP..."
-                    value={reqSearch}
-                    onChange={(e) => setReqSearch(e.target.value)}
-                  />
-                  <select
-                    style={{ width: 140 }}
-                    value={reqFilter}
-                    onChange={(e) => setReqFilter(e.target.value)}
-                  >
-                    <option value="all">All Status</option>
-                    <option value="pending">Pending</option>
-                    <option value="approved">Approved</option>
-                    <option value="rejected">Rejected</option>
-                    <option value="disabled">Disabled</option>
-                  </select>
+              <div className="card-header">
+                <div>
+                  <h2 className="card-title">Registered Workstations</h2>
+                  <div className="card-sub">
+                    Click quick actions on any row to Approve, Reject, or Disable a PC ID immediately.
+                  </div>
                 </div>
-                <div className="row">
-                  <button type="button" className="btn btn-danger" onClick={() => handleReject(selectedReqId, 'rejected')}>
-                    Reject
-                  </button>
-                  <button type="button" className="btn btn-secondary" onClick={() => handleReject(selectedReqId, 'disabled')}>
-                    Disable
-                  </button>
-                  <button type="button" className="btn btn-success" onClick={() => handleApprove(selectedReqId)}>
-                    Approve Selected PC
-                  </button>
-                </div>
+                <input
+                  placeholder="Search name, PC ID, IP..."
+                  style={{ width: 250 }}
+                  value={reqSearch}
+                  onChange={(e) => setReqSearch(e.target.value)}
+                />
               </div>
 
-              <div className="table-wrap" style={{ maxHeight: 460 }}>
+              <div className="toolbar" style={{ marginBottom: 14 }}>
+                <div className="filter-pills-row">
+                  {[
+                    ['all', 'All', employees.length],
+                    ['pending', 'Pending', kpis.pendingCnt],
+                    ['approved', 'Approved', kpis.approvedCnt],
+                    ['rejected', 'Rejected', kpis.rejectedCnt],
+                    ['disabled', 'Disabled', kpis.disabledCnt],
+                  ].map(([val, lbl, cnt]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      className={`filter-pill ${reqFilter === val ? 'active' : ''}`}
+                      onClick={() => setReqFilter(val)}
+                    >
+                      <span>{lbl}</span>
+                      <span className="filter-count">{cnt}</span>
+                    </button>
+                  ))}
+                </div>
+                {selectedReqId && (
+                  <div className="action-row">
+                    <button
+                      type="button"
+                      className="btn btn-success btn-sm"
+                      onClick={() => handleApprove(selectedReqId)}
+                    >
+                      ✓ Approve Selected
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-danger btn-sm"
+                      onClick={() => handleReject(selectedReqId, 'rejected')}
+                    >
+                      ✕ Reject Selected
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="table-wrap">
                 <table>
                   <thead>
                     <tr>
-                      <th>Employee Name</th>
+                      <th>Employee</th>
                       <th>Designation</th>
-                      <th>Auto-Fetched PC ID</th>
-                      <th>Hostname</th>
-                      <th>IP Address</th>
-                      <th>Status</th>
-                      <th>Requested At</th>
+                      <th>PC ID</th>
+                      <th>Hostname / IP</th>
+                      <th>Approval</th>
+                      <th>Last Seen</th>
+                      <th>Quick Actions</th>
                     </tr>
                   </thead>
                   <tbody>
                     {filteredRequests.map((e) => (
                       <tr
                         key={e.employee_id}
-                        className={selectedReqId === e.employee_id ? 'selected' : ''}
+                        className={selectedReqId === e.employee_id ? 'selected-row' : ''}
                         onClick={() => setSelectedReqId(e.employee_id)}
                       >
-                        <td>{e.name}</td>
-                        <td>{e.role}</td>
-                        <td>{e.pc_id}</td>
-                        <td>{e.hostname}</td>
-                        <td>{e.last_ip}</td>
+                        <td style={{ fontWeight: 700 }}>{e.name}</td>
+                        <td>{e.role || '-'}</td>
                         <td>
-                          <span
-                            className={`pill ${
-                              e.approval_status === 'approved'
-                                ? 'pill-success'
-                                : e.approval_status === 'pending'
-                                ? 'pill-warning'
-                                : 'pill-danger'
-                            }`}
-                          >
+                          <code>{e.pc_id}</code>
+                        </td>
+                        <td>
+                          {e.hostname || '-'} <span style={{ color: 'var(--muted)' }}>• {e.last_ip || '-'}</span>
+                        </td>
+                        <td>
+                          <span className={`pill ${getApprovalPill(e.approval_status)}`}>
                             {String(e.approval_status || '').toUpperCase()}
                           </span>
                         </td>
-                        <td>{e.created_at}</td>
+                        <td>{e.last_seen_at || '-'}</td>
+                        <td onClick={(ev) => ev.stopPropagation()}>
+                          <div className="action-row">
+                            {e.approval_status !== 'approved' && (
+                              <button
+                                type="button"
+                                className="btn btn-success btn-xs"
+                                onClick={() => handleApprove(e.employee_id)}
+                              >
+                                Approve
+                              </button>
+                            )}
+                            {e.approval_status !== 'rejected' && (
+                              <button
+                                type="button"
+                                className="btn btn-danger btn-xs"
+                                onClick={() => handleReject(e.employee_id, 'rejected')}
+                              >
+                                Reject
+                              </button>
+                            )}
+                            {e.approval_status !== 'disabled' && (
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-xs"
+                                onClick={() => handleReject(e.employee_id, 'disabled')}
+                              >
+                                Disable
+                              </button>
+                            )}
+                          </div>
+                        </td>
                       </tr>
                     ))}
+                    {filteredRequests.length === 0 && (
+                      <tr>
+                        <td colSpan={7} style={{ textAlign: 'center', padding: 28, color: 'var(--muted)' }}>
+                          No workstations match this filter.
+                        </td>
+                      </tr>
+                    )}
                   </tbody>
                 </table>
               </div>
             </div>
           )}
 
+          {/* PAGE 2: EMPLOYEES & WORK */}
           {activePage === 'employees' && (
-            <>
-              <div className="card">
-                <div className="between" style={{ marginBottom: 10 }}>
-                  <input
-                    style={{ width: 250 }}
-                    placeholder="Search employees..."
-                    value={empSearch}
-                    onChange={(e) => setEmpSearch(e.target.value)}
-                  />
-                  <div className="row">
-                    <button
-                      type="button"
-                      className="btn btn-secondary"
-                      onClick={() => {
-                        const emp = employees.find((e) => e.employee_id === selectedEmpId);
-                        if (!emp) return showToast('Select an employee first');
-                        openEditEmployeeModal(emp);
-                      }}
-                    >
-                      Edit Profile / Policy Override
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-primary"
-                      onClick={() => openWorkModal(selectedEmpId)}
-                    >
-                      Add / Edit Work Data
-                    </button>
-                  </div>
+            <div className="emp-workspace">
+              <div className="emp-directory">
+                <div className="toolbar">
+                  <h2 className="card-title" style={{ fontSize: 14 }}>All Employees</h2>
+                  <span className="pill pill-blue">{filteredEmployees.length}</span>
                 </div>
-                <div className="table-wrap" style={{ maxHeight: 240 }}>
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Employee Name</th>
-                        <th>Designation</th>
-                        <th>PC ID</th>
-                        <th>Last IP</th>
-                        <th>Status</th>
-                        <th>Idle Override (s)</th>
-                        <th>Screenshot Int (m)</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filteredEmployees.map((e) => {
-                        const ov = e.policy_override || {};
-                        return (
-                          <tr
-                            key={e.employee_id}
-                            className={selectedEmpId === e.employee_id ? 'selected' : ''}
-                            onClick={() => setSelectedEmpId(e.employee_id)}
-                            onDoubleClick={() => openEditEmployeeModal(e)}
-                          >
-                            <td>{e.name}</td>
-                            <td>{e.role}</td>
-                            <td>{e.pc_id}</td>
-                            <td>{e.last_ip}</td>
-                            <td>{e.approval_status}</td>
-                            <td>{ov.idle_threshold_seconds ?? 'Global'}</td>
-                            <td>{ov.screenshot_interval_minutes ?? 'Global'}</td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
+                <input
+                  placeholder="Search name, role, PC ID..."
+                  value={empSearch}
+                  onChange={(e) => setEmpSearch(e.target.value)}
+                />
+                <div className="emp-dir-list">
+                  {filteredEmployees.map((e) => {
+                    const isActive = selectedEmployee?.employee_id === e.employee_id;
+                    const recCnt = records.filter((r) => r.employee_id === e.employee_id).length;
+                    const sessCnt = allSessions.filter((s) => s.employee_id === e.employee_id).length;
+                    const shotCnt = allScreenshots.filter((sh) => sh.employee_id === e.employee_id).length;
+                    return (
+                      <button
+                        key={e.employee_id}
+                        type="button"
+                        className={`emp-dir-item ${isActive ? 'active' : ''}`}
+                        onClick={() => setSelectedEmpId(e.employee_id)}
+                      >
+                        <div className="emp-dir-top">
+                          <span className="emp-dir-name">{e.name}</span>
+                          <span className={`pill ${getApprovalPill(e.approval_status)}`}>
+                            {String(e.approval_status || '').toUpperCase()}
+                          </span>
+                        </div>
+                        <div className="emp-dir-sub">
+                          {e.role || 'Team Member'} • <code>{e.pc_id}</code>
+                        </div>
+                        <div className="emp-dir-counts">
+                          <span>{recCnt} work</span>
+                          <span>• {sessCnt} sessions</span>
+                          <span>• {shotCnt} shots</span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                  {filteredEmployees.length === 0 && (
+                    <div style={{ textAlign: 'center', padding: 24, color: 'var(--muted)' }}>
+                      No employees match search.
+                    </div>
+                  )}
                 </div>
               </div>
 
-              <div className="card">
-                <div className="card-header">
-                  <h3 className="card-title">Recent Daily Work Records</h3>
-                  <p className="card-subtitle">Double-click any row to edit with Admin attribution</p>
-                </div>
-                <div className="table-wrap" style={{ maxHeight: 260 }}>
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Employee</th>
-                        <th>Date</th>
-                        <th>Project / Client</th>
-                        <th>Hours</th>
-                        <th>Status</th>
-                        <th>Quality</th>
-                        <th>Productivity</th>
-                        <th>Updated By</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {records.slice(0, 120).map((r) => (
-                        <tr
-                          key={`${r.employee_id}|${r.work_date}`}
-                          onDoubleClick={() => openWorkModal(r.employee_id, r)}
+              <div className="emp-detail-stack">
+                {selectedEmployee ? (
+                  <>
+                    <div className="card">
+                      <div className="emp-header-row">
+                        <div className="emp-identity">
+                          <div className="emp-avatar">
+                            {String(selectedEmployee.name || 'E')
+                              .split(/\s+/)
+                              .slice(0, 2)
+                              .map((w) => w[0]?.toUpperCase() || '')
+                              .join('')}
+                          </div>
+                          <div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                              <h2 className="card-title" style={{ fontSize: 17 }}>
+                                {selectedEmployee.name}
+                              </h2>
+                              <span className={`pill ${getApprovalPill(selectedEmployee.approval_status)}`}>
+                                {String(selectedEmployee.approval_status || '').toUpperCase()}
+                              </span>
+                              <span
+                                className={`pill ${
+                                  selectedEmployee.policy_override ? 'pill-blue' : 'pill-muted'
+                                }`}
+                              >
+                                {selectedEmployee.policy_override
+                                  ? `Custom (${selectedEmployee.policy_override.idle_threshold_seconds || 60}s idle / ${
+                                      selectedEmployee.policy_override.screenshot_interval_seconds ?? 600
+                                    }s shot)`
+                                  : 'Global Policy'}
+                              </span>
+                            </div>
+                            <div className="card-sub">
+                              {selectedEmployee.role || 'Team Member'} • PC: <code>{selectedEmployee.pc_id}</code> • IP:{' '}
+                              {selectedEmployee.last_ip || '-'}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="action-row">
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => openEditEmployeeModal(selectedEmployee)}
+                          >
+                            Edit Profile
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-primary btn-sm"
+                            onClick={() => openWorkModal(selectedEmployee.employee_id)}
+                          >
+                            + Work Entry
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-success btn-sm"
+                            onClick={async () => {
+                              try {
+                                let targetPath = '';
+                                if (typeof api.generateEmployeeExcel === 'function') {
+                                  try {
+                                    const res = await api.generateEmployeeExcel(
+                                      selectedEmployee.employee_id,
+                                      selectedEmployee.name
+                                    );
+                                    targetPath = res?.filePath || '';
+                                  } catch (ipcErr) {
+                                    if (!String(ipcErr?.message || '').includes('No handler registered')) {
+                                      throw ipcErr;
+                                    }
+                                  }
+                                }
+                                if (!targetPath) {
+                                  const allRes = await api.generateAllExcel();
+                                  const safeUser = String(selectedEmployee.name || '')
+                                    .trim()
+                                    .replace(/[^A-Za-z0-9._-]+/g, '_')
+                                    .replace(/^[._]+|[._]+$/g, '');
+                                  targetPath =
+                                    (allRes?.perUserPaths || []).find((p) =>
+                                      p.toLowerCase().includes(`screenshots.${safeUser.toLowerCase()}.xlsx`)
+                                    ) ||
+                                    allRes?.masterPath ||
+                                    '';
+                                }
+                                showToast(`Generated Excel for ${selectedEmployee.name}`);
+                                if (targetPath) await api.openPath(targetPath);
+                              } catch (err) {
+                                showToast(err?.message || 'Failed to generate Excel', true);
+                              }
+                            }}
+                          >
+                            Generate Excel
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={async () => {
+                              try {
+                                const res = await api.generateAllExcel();
+                                showToast(`Generated Master + ${res.perUserPaths.length} user workbook(s)`);
+                                await api.openPath(res.masterPath);
+                              } catch (err) {
+                                showToast(err.message, true);
+                              }
+                            }}
+                          >
+                            All Excel
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="emp-mini-kpis">
+                        <div className="emp-mini-tile">
+                          <div className="emp-mini-label">Work Entries</div>
+                          <div className="emp-mini-val">{selectedEmpStats.recCount}</div>
+                        </div>
+                        <div className="emp-mini-tile">
+                          <div className="emp-mini-label">Sessions</div>
+                          <div className="emp-mini-val">{selectedEmpStats.sessCount}</div>
+                        </div>
+                        <div className="emp-mini-tile">
+                          <div className="emp-mini-label">Active / Idle Time</div>
+                          <div className="emp-mini-val" style={{ fontSize: 15 }}>
+                            {selectedEmpStats.actH.toFixed(1)}h / {selectedEmpStats.idleH.toFixed(1)}h
+                          </div>
+                        </div>
+                        <div className="emp-mini-tile">
+                          <div className="emp-mini-label">Screenshots</div>
+                          <div className="emp-mini-val">{selectedEmpStats.shotCount}</div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="card">
+                      <div className="emp-subtabs">
+                        <button
+                          type="button"
+                          className={`emp-subtab ${empDetailTab === 'work' ? 'active' : ''}`}
+                          onClick={() => setEmpDetailTab('work')}
                         >
-                          <td>{r.employee_name}</td>
-                          <td>{r.work_date}</td>
-                          <td>{r.project || '-'}</td>
-                          <td>{r.work_hours ?? '-'}</td>
-                          <td>{r.status || '-'}</td>
-                          <td>{r.quality || '-'}</td>
-                          <td>{r.productivity || '-'}</td>
-                          <td>{r.updated_by || 'employee'}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                          Work Details ({selectedEmpStats.recCount})
+                        </button>
+                        <button
+                          type="button"
+                          className={`emp-subtab ${empDetailTab === 'sessions' ? 'active' : ''}`}
+                          onClick={() => setEmpDetailTab('sessions')}
+                        >
+                          Sessions &amp; Shutdowns ({selectedEmpStats.sessCount})
+                        </button>
+                        <button
+                          type="button"
+                          className={`emp-subtab ${empDetailTab === 'screenshots' ? 'active' : ''}`}
+                          onClick={() => setEmpDetailTab('screenshots')}
+                        >
+                          Screenshots ({selectedEmpStats.shotCount})
+                        </button>
+                      </div>
+
+                      {empDetailTab === 'work' && (
+                        <>
+                          <div className="toolbar" style={{ marginBottom: 12 }}>
+                            <div className="filter-pills-row">
+                              {['all', ...STATUS_OPTIONS.map((s) => s.value)].map((st) => (
+                                <button
+                                  key={st}
+                                  type="button"
+                                  className={`filter-pill ${recordStatusFilter === st ? 'active' : ''}`}
+                                  onClick={() => setRecordStatusFilter(st)}
+                                >
+                                  {st === 'all' ? 'All Entries' : st}
+                                </button>
+                              ))}
+                            </div>
+                            <input
+                              placeholder="Filter project, task, date..."
+                              style={{ width: 220 }}
+                              value={recordSearch}
+                              onChange={(e) => setRecordSearch(e.target.value)}
+                            />
+                          </div>
+
+                          <div className="table-wrap">
+                            <table>
+                              <thead>
+                                <tr>
+                                  <th>Date</th>
+                                  <th>Project(s)</th>
+                                  <th>Office In</th>
+                                  <th>Desktop Start</th>
+                                  <th>System Exit</th>
+                                  <th>Lunch Time</th>
+                                  <th>Hrs</th>
+                                  <th>Status</th>
+                                  <th>Task / Progress</th>
+                                  <th>Action</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {selectedEmpRecords.map((r) => {
+                                  const projList = getProjectList(r);
+                                  return (
+                                    <tr
+                                      key={r.record_id || `${r.employee_id}_${r.work_date}`}
+                                      onDoubleClick={() => openWorkModal(r.employee_id, r)}
+                                    >
+                                      <td style={{ whiteSpace: 'nowrap' }}>{r.work_date}</td>
+                                      <td>
+                                        {projList.length > 0 ? (
+                                          <div className="project-chips">
+                                            {projList.map((p) => (
+                                              <span key={p} className="project-chip">
+                                                {p}
+                                              </span>
+                                            ))}
+                                          </div>
+                                        ) : (
+                                          '-'
+                                        )}
+                                      </td>
+                                      <td>{r.office_in || '-'}</td>
+                                      <td>{r.desktop_in || '-'}</td>
+                                      <td>{r.system_out || '-'}</td>
+                                      <td style={{ whiteSpace: 'nowrap' }}>
+                                        {r.lunch_time || '1:30 PM to 2:30 PM'}
+                                      </td>
+                                      <td>{r.work_hours ?? '-'}</td>
+                                      <td>
+                                        <span className={`pill ${getStatusPillClass(r.status)}`}>
+                                          {r.status || '-'}
+                                        </span>
+                                      </td>
+                                      <td
+                                        style={{
+                                          maxWidth: 210,
+                                          overflow: 'hidden',
+                                          textOverflow: 'ellipsis',
+                                          whiteSpace: 'nowrap',
+                                        }}
+                                      >
+                                        {r.task || '-'}
+                                      </td>
+                                      <td>
+                                        <button
+                                          type="button"
+                                          className="btn btn-ghost btn-xs"
+                                          onClick={() => openWorkModal(r.employee_id, r)}
+                                        >
+                                          Edit
+                                        </button>
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                                {selectedEmpRecords.length === 0 && (
+                                  <tr>
+                                    <td colSpan={10} style={{ textAlign: 'center', padding: 28, color: 'var(--muted)' }}>
+                                      No work records logged for {selectedEmployee.name}. Click &ldquo;+ Work Entry&rdquo; to add one.
+                                    </td>
+                                  </tr>
+                                )}
+                              </tbody>
+                            </table>
+                          </div>
+                        </>
+                      )}
+
+                      {empDetailTab === 'sessions' && (
+                        <>
+                          <div className="toolbar" style={{ marginBottom: 12 }}>
+                            <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+                              Showing {selectedEmpSessions.length} session(s) for {selectedEmployee.name}
+                            </div>
+                            <div className="action-row">
+                              <DatePickerInput value={empSubDate} onChange={setEmpSubDate} width={145} />
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-xs"
+                                onClick={() => setEmpSubDate('')}
+                              >
+                                All Dates
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-xs"
+                                onClick={() => setEmpSubDate(todayIso())}
+                              >
+                                Today
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-xs"
+                                onClick={() => setEmpSubDate(yesterdayIso())}
+                              >
+                                Yesterday
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="table-wrap">
+                            <table>
+                              <thead>
+                                <tr>
+                                  <th>Date</th>
+                                  <th>PC ID</th>
+                                  <th>Login Start</th>
+                                  <th>System Close</th>
+                                  <th>Reason</th>
+                                  <th>Active Time</th>
+                                  <th>Idle Time</th>
+                                  <th>Activity Ratio</th>
+                                  <th>Shots</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {selectedEmpSessions.map((s) => {
+                                  const act = Number(s.active_seconds || 0);
+                                  const idle = Number(s.idle_seconds || 0);
+                                  const tot = Math.max(1, act + idle);
+                                  const pct = Math.round((act / tot) * 100);
+                                  return (
+                                    <tr key={s.session_id}>
+                                      <td>{s.work_date}</td>
+                                      <td>
+                                        <code>{s.pc_id}</code>
+                                      </td>
+                                      <td>{s.login_at}</td>
+                                      <td>{s.logout_at || <span className="pill pill-ok">Running</span>}</td>
+                                      <td>
+                                        <span className="pill pill-muted">{formatSessionReason(s.logout_reason)}</span>
+                                      </td>
+                                      <td>{fmtDuration(act)}</td>
+                                      <td>{fmtDuration(idle)}</td>
+                                      <td>
+                                        <div className="ratio-wrap">
+                                          <div className="ratio-track">
+                                            <div className="ratio-active" style={{ width: `${pct}%` }} />
+                                          </div>
+                                          <div className="ratio-labels">
+                                            <span>{pct}% active</span>
+                                            <span>{100 - pct}% idle</span>
+                                          </div>
+                                        </div>
+                                      </td>
+                                      <td>{s.screenshot_count}</td>
+                                    </tr>
+                                  );
+                                })}
+                                {selectedEmpSessions.length === 0 && (
+                                  <tr>
+                                    <td colSpan={9} style={{ textAlign: 'center', padding: 28, color: 'var(--muted)' }}>
+                                      No sessions recorded for {selectedEmployee.name} in this date filter.
+                                    </td>
+                                  </tr>
+                                )}
+                              </tbody>
+                            </table>
+                          </div>
+                        </>
+                      )}
+
+                      {empDetailTab === 'screenshots' && (
+                        <>
+                          <div className="toolbar" style={{ marginBottom: 12 }}>
+                            <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+                              Click any capture to zoom fullscreen or save/delete.
+                            </div>
+                            <div className="action-row">
+                              <DatePickerInput value={empSubDate} onChange={setEmpSubDate} width={145} />
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-xs"
+                                onClick={() => setEmpSubDate('')}
+                              >
+                                All Dates
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-xs"
+                                onClick={() => setEmpSubDate(todayIso())}
+                              >
+                                Today
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="shot-grid" style={{ maxHeight: 460 }}>
+                            {selectedEmpScreenshots.map((sh) => {
+                              const thumbUrl = shotThumbs[sh.screenshot_id] || '';
+                              const timeLabel = String(sh.captured_at || '').slice(11, 19) || sh.work_date;
+                              const fileName = String(sh.rel_path || '').split('/').pop() || sh.rel_path;
+                              return (
+                                <div
+                                  key={sh.screenshot_id}
+                                  className={`shot-thumb-card ${selectedShotId === sh.screenshot_id ? 'active' : ''}`}
+                                  onClick={() => {
+                                    setSelectedShotId(sh.screenshot_id);
+                                    setLightboxOpen(true);
+                                  }}
+                                >
+                                  <div className="shot-card-media">
+                                    {thumbUrl ? (
+                                      <img src={thumbUrl} alt={fileName} className="shot-card-img" />
+                                    ) : (
+                                      <span>Loading preview...</span>
+                                    )}
+                                    <span className="shot-card-source">{sh.source || 'auto'}</span>
+                                    <span className="shot-card-time">{timeLabel}</span>
+                                  </div>
+                                  <div className="shot-card-body">
+                                    <div className="shot-card-name">{sh.work_date}</div>
+                                    <div className="shot-card-meta">
+                                      {sh.project || fileName}
+                                    </div>
+                                    <div
+                                      className="action-row"
+                                      style={{ marginTop: 4 }}
+                                      onClick={(ev) => ev.stopPropagation()}
+                                    >
+                                      <button
+                                        type="button"
+                                        className="btn btn-ghost btn-xs"
+                                        onClick={async () => {
+                                          const out = await api.saveScreenshotCopy(sh.screenshot_id, fileName);
+                                          if (out) showToast(`Saved copy to ${out}`);
+                                        }}
+                                      >
+                                        Save
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="btn btn-danger btn-xs"
+                                        onClick={async () => {
+                                          await api.deleteScreenshot(sh.screenshot_id);
+                                          await refreshAll();
+                                          showToast('Screenshot deleted');
+                                        }}
+                                      >
+                                        Delete
+                                      </button>
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                            {selectedEmpScreenshots.length === 0 && (
+                              <div style={{ gridColumn: '1 / -1', textAlign: 'center', padding: 36, color: 'var(--muted)' }}>
+                                No screenshots captured for {selectedEmployee.name} in this filter.
+                              </div>
+                            )}
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <div className="card" style={{ textAlign: 'center', padding: 48, color: 'var(--muted)' }}>
+                    No employees registered yet.
+                  </div>
+                )}
               </div>
-            </>
+            </div>
           )}
 
+          {/* PAGE 3: POLICY */}
           {activePage === 'policy' && (
-            <div className="card" style={{ maxWidth: 760 }}>
+            <div className="card" style={{ maxWidth: 880 }}>
               <div className="card-header">
-                <h3 className="card-title">Global Idle & Screenshot Policy</h3>
-                <p className="card-subtitle">
-                  Changes save to MongoDB Atlas and propagate to all Employee workstations on next sync
-                </p>
-              </div>
-              <div className="row" style={{ marginBottom: 16, flexWrap: 'wrap' }}>
-                <strong>Quick Presets:</strong>
-                {[
-                  ['Strict (30s / 5m)', 30, 5],
-                  ['Standard (60s / 10m)', 60, 10],
-                  ['Relaxed (180s / 15m)', 180, 15],
-                  ['No Screenshots (60s / 0m)', 60, 0],
-                ].map(([lbl, iSec, sMin]) => (
-                  <button
-                    key={lbl}
-                    type="button"
-                    className="btn btn-secondary"
-                    onClick={() =>
-                      setPolicy((p) => ({
-                        ...p,
-                        idle_threshold_seconds: iSec,
-                        screenshot_interval_minutes: sMin,
-                      }))
-                    }
-                  >
-                    {lbl}
-                  </button>
-                ))}
-              </div>
-
-              <div className="form-grid" style={{ gridTemplateColumns: '280px 180px' }}>
-                <label>Idle Threshold (seconds)</label>
-                <input
-                  type="number"
-                  min={5}
-                  value={policy.idle_threshold_seconds}
-                  onChange={(e) =>
-                    setPolicy((p) => ({ ...p, idle_threshold_seconds: Number(e.target.value) }))
-                  }
-                />
-
-                <label>Screenshot Capture Interval (minutes, 0=off)</label>
-                <input
-                  type="number"
-                  min={0}
-                  value={policy.screenshot_interval_minutes}
-                  onChange={(e) =>
-                    setPolicy((p) => ({ ...p, screenshot_interval_minutes: Number(e.target.value) }))
-                  }
-                />
-
-                <label>Daily Shift Cutoff Time (24-hr HH:MM)</label>
-                <input
-                  value={policy.shift_cutoff_time}
-                  onChange={(e) => setPolicy((p) => ({ ...p, shift_cutoff_time: e.target.value }))}
-                />
-              </div>
-
-              <label className="row" style={{ marginTop: 14, cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  style={{ width: 16 }}
-                  checked={Boolean(policy.pause_screenshots_when_idle)}
-                  onChange={(e) =>
-                    setPolicy((p) => ({ ...p, pause_screenshots_when_idle: e.target.checked }))
-                  }
-                />
-                Pause scheduled screenshots while workstation is Idle
-              </label>
-
-              <div className="between" style={{ marginTop: 18 }}>
-                <span className="pill pill-info">
-                  Idle after {policy.idle_threshold_seconds}s •{' '}
-                  {Number(policy.screenshot_interval_minutes) > 0
-                    ? `screenshots every ${policy.screenshot_interval_minutes} min`
-                    : 'screenshots disabled'}{' '}
-                  • Cutoff {policy.shift_cutoff_time}
+                <div>
+                  <h2 className="card-title">Global Workstation Tracking Policy</h2>
+                  <div className="card-sub">
+                    Click a quick preset or tune sliders below. Synced automatically to all employee PCs.
+                  </div>
+                </div>
+                <span className="pill pill-blue">
+                  Live: {policy.idle_threshold_seconds}s idle •{' '}
+                  {Number(policy.screenshot_interval_seconds) > 0
+                    ? `${policy.screenshot_interval_seconds}s capture`
+                    : 'capture off'}
                 </span>
+              </div>
+
+              <div className="preset-grid">
+                {POLICY_PRESETS.map((pr) => {
+                  const isActive =
+                    Number(policy.idle_threshold_seconds) === pr.idle &&
+                    Number(policy.screenshot_interval_seconds) === pr.shot;
+                  return (
+                    <button
+                      key={pr.name}
+                      type="button"
+                      className={`preset-card ${isActive ? 'active' : ''}`}
+                      onClick={() =>
+                        setPolicy((p) => ({
+                          ...p,
+                          idle_threshold_seconds: pr.idle,
+                          screenshot_interval_seconds: pr.shot,
+                        }))
+                      }
+                    >
+                      <div className="preset-name">{pr.name}</div>
+                      <div className="preset-meta">{pr.desc}</div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="form-grid" style={{ marginBottom: 16 }}>
+                <div className="field">
+                  <label>Idle Threshold (seconds): {policy.idle_threshold_seconds || 0}s</label>
+                  <div className="slider-row">
+                    <input
+                      className="range-slider"
+                      type="range"
+                      min={5}
+                      max={600}
+                      step={5}
+                      value={Math.min(600, Math.max(5, Number(policy.idle_threshold_seconds || 60)))}
+                      onChange={(e) =>
+                        setPolicy((p) => ({ ...p, idle_threshold_seconds: Number(e.target.value) }))
+                      }
+                    />
+                    <input
+                      type="number"
+                      min={5}
+                      style={{ width: 90 }}
+                      value={policy.idle_threshold_seconds}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setPolicy((p) => ({ ...p, idle_threshold_seconds: raw === '' ? '' : Number(raw) }));
+                      }}
+                    />
+                  </div>
+                </div>
+
+                <div className="field">
+                  <label>
+                    Screenshot Capture Interval (seconds, 0 = off):{' '}
+                    {policy.screenshot_interval_seconds === '' ? 0 : policy.screenshot_interval_seconds}s
+                  </label>
+                  <div className="slider-row">
+                    <input
+                      className="range-slider"
+                      type="range"
+                      min={0}
+                      max={1800}
+                      step={10}
+                      value={Math.min(1800, Math.max(0, Number(policy.screenshot_interval_seconds || 0)))}
+                      onChange={(e) =>
+                        setPolicy((p) => ({ ...p, screenshot_interval_seconds: Number(e.target.value) }))
+                      }
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      style={{ width: 90 }}
+                      value={policy.screenshot_interval_seconds}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setPolicy((p) => ({
+                          ...p,
+                          screenshot_interval_seconds: raw === '' ? '' : Number(raw),
+                        }));
+                      }}
+                    />
+                  </div>
+                </div>
+
+                <div className="field">
+                  <label>Shift Start Time (24-hr HH:MM)</label>
+                  <TimePickerInput
+                    value={policy.shift_start_time}
+                    onChange={(val) => setPolicy((p) => ({ ...p, shift_start_time: val }))}
+                    mode24
+                    placeholder="09:30"
+                  />
+                </div>
+
+                <div className="field">
+                  <label>Shift End / Cutoff Time (24-hr HH:MM)</label>
+                  <TimePickerInput
+                    value={policy.shift_cutoff_time}
+                    onChange={(val) => setPolicy((p) => ({ ...p, shift_cutoff_time: val }))}
+                    mode24
+                    placeholder="19:00"
+                  />
+                </div>
+
+                <div className="field">
+                  <label>Lunch Start Time (Idle Paused, 24-hr)</label>
+                  <TimePickerInput
+                    value={policy.lunch_start_time}
+                    onChange={(val) => setPolicy((p) => ({ ...p, lunch_start_time: val }))}
+                    mode24
+                    placeholder="13:30"
+                  />
+                </div>
+
+                <div className="field">
+                  <label>Lunch End Time (Idle Resumes, 24-hr)</label>
+                  <TimePickerInput
+                    value={policy.lunch_end_time}
+                    onChange={(val) => setPolicy((p) => ({ ...p, lunch_end_time: val }))}
+                    mode24
+                    placeholder="14:30"
+                  />
+                </div>
+
+                <div className="field full">
+                  <label>Idle &amp; Lunch Screenshot Rule</label>
+                  <label className="toggle-line">
+                    <span>Pause scheduled captures while workstation is Idle or on Lunch Break</span>
+                    <input
+                      type="checkbox"
+                      style={{ width: 17, height: 17 }}
+                      checked={Boolean(policy.pause_screenshots_when_idle)}
+                      onChange={(e) =>
+                        setPolicy((p) => ({ ...p, pause_screenshots_when_idle: e.target.checked }))
+                      }
+                    />
+                  </label>
+                </div>
+              </div>
+
+              <div className="toolbar">
+                <div className="card-sub">
+                  During Lunch Break ({policy.lunch_start_time || '13:30'}–{policy.lunch_end_time || '14:30'}), system idle or close does not add Idle time.
+                  {employees.some((e) => Boolean(e.policy_override)) && (
+                    <span style={{ color: 'var(--warning)', fontWeight: 700, marginLeft: 8 }}>
+                      ({employees.filter((e) => Boolean(e.policy_override)).length} employee(s) using custom override)
+                    </span>
+                  )}
+                </div>
                 <button
                   type="button"
                   className="btn btn-primary"
                   onClick={async () => {
                     try {
-                      const saved = await api.savePolicy(policy);
-                      setPolicy(saved);
-                      showToast('Global policy saved & pushed');
+                      const idleSec = Math.max(5, Number.parseInt(policy.idle_threshold_seconds, 10) || 60);
+                      const shotSecRaw = Number.parseInt(policy.screenshot_interval_seconds, 10);
+                      const shotSec = Number.isNaN(shotSecRaw) ? 0 : Math.max(0, shotSecRaw);
+                      const saved = await api.savePolicy({
+                        idle_threshold_seconds: idleSec,
+                        screenshot_interval_seconds: shotSec,
+                        screenshot_interval_minutes: shotSec === 0 ? 0 : Math.max(1, Math.round(shotSec / 60)),
+                        pause_screenshots_when_idle: Boolean(policy.pause_screenshots_when_idle),
+                        shift_start_time: String(policy.shift_start_time || '09:30').trim(),
+                        shift_cutoff_time: String(policy.shift_cutoff_time || '19:00').trim(),
+                        lunch_start_time: String(policy.lunch_start_time || '13:30').trim(),
+                        lunch_end_time: String(policy.lunch_end_time || '14:30').trim(),
+                      });
+                      const normSaved = normalizePolicy(saved);
+                      setPolicy(normSaved);
+                      if (saved.screenshot_interval_seconds === undefined || saved.screenshot_interval_seconds === null) {
+                        showToast(
+                          `Server ${serverUrl} only saved minute-rounded timing. Update VPS server/ or switch Server URL to http://127.0.0.1:8000 for exact seconds.`,
+                          true
+                        );
+                      } else {
+                        showToast(
+                          `Policy saved: Shift ${normSaved.shift_start_time}–${normSaved.shift_cutoff_time} • ${normSaved.idle_threshold_seconds}s idle • ${normSaved.screenshot_interval_seconds}s screenshot`
+                        );
+                      }
                     } catch (err) {
-                      showToast(err.message);
+                      showToast(err.message, true);
                     }
                   }}
                 >
-                  Save & Push Policy
+                  Save &amp; Sync Policy
                 </button>
               </div>
             </div>
           )}
 
+          {/* PAGE 4: SESSIONS */}
           {activePage === 'sessions' && (
             <div className="card">
-              <div className="between" style={{ marginBottom: 12 }}>
-                <div className="row">
-                  <label>Date:</label>
-                  <input style={{ width: 135 }} value={sessDate} onChange={(e) => setSessDate(e.target.value)} />
-                  <button type="button" className="btn btn-ghost" onClick={() => loadSessionsByDate(todayIso())}>
+              <div className="card-header">
+                <div>
+                  <h2 className="card-title">Workstation Sessions &amp; Activity Ratios</h2>
+                  <div className="card-sub">
+                    Compare Active vs Idle time visually for each employee session.
+                  </div>
+                </div>
+                <div className="action-row">
+                  <select
+                    style={{ width: 190 }}
+                    value={sessEmpId}
+                    onChange={(e) => loadSessions(sessDate, e.target.value)}
+                  >
+                    <option value="">All Employees</option>
+                    {employees.map((e) => (
+                      <option key={e.employee_id} value={e.employee_id}>
+                        {e.name}
+                      </option>
+                    ))}
+                  </select>
+                  <DatePickerInput value={sessDate} onChange={setSessDate} width={155} />
+                  <button type="button" className="btn btn-primary btn-sm" onClick={() => loadSessions(sessDate, sessEmpId)}>
+                    Apply Filter
+                  </button>
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => loadSessions(todayIso(), sessEmpId)}>
                     Today
                   </button>
-                  <button type="button" className="btn btn-ghost" onClick={() => loadSessionsByDate(yesterdayIso())}>
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => loadSessions(yesterdayIso(), sessEmpId)}>
                     Yesterday
                   </button>
-                  <button type="button" className="btn btn-ghost" onClick={() => loadSessionsByDate('')}>
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => loadSessions('', sessEmpId)}>
                     All Dates
                   </button>
-                  <button type="button" className="btn btn-primary" onClick={() => loadSessionsByDate(sessDate)}>
-                    Load
-                  </button>
                 </div>
-                <span className="pill pill-info">
-                  {sessions.length} sessions • Active:{' '}
-                  {(sessions.reduce((a, s) => a + Number(s.active_seconds || 0), 0) / 3600).toFixed(2)}h • Idle:{' '}
-                  {(sessions.reduce((a, s) => a + Number(s.idle_seconds || 0), 0) / 3600).toFixed(2)}h
-                </span>
               </div>
-              <div className="table-wrap" style={{ maxHeight: 460 }}>
+
+              <div className="table-wrap">
                 <table>
                   <thead>
                     <tr>
                       <th>Employee</th>
-                      <th>Date</th>
                       <th>PC ID</th>
-                      <th>IP</th>
-                      <th>Login At</th>
-                      <th>Shutdown / Logout At</th>
-                      <th>Logout Reason</th>
-                      <th>Active (hrs)</th>
-                      <th>Idle (hrs)</th>
+                      <th>Date</th>
+                      <th>Login Start</th>
+                      <th>System Close</th>
+                      <th>Reason</th>
+                      <th>Active Time</th>
+                      <th>Idle Time</th>
+                      <th>Active vs Idle</th>
+                      <th>Shots</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {sessions.map((s) => (
-                      <tr key={s.session_id}>
-                        <td>{s.employee_name}</td>
-                        <td>{s.work_date}</td>
-                        <td>{s.pc_id}</td>
-                        <td>{s.ip}</td>
-                        <td>{s.login_at}</td>
-                        <td>{s.logout_at || 'Active'}</td>
-                        <td>{s.logout_reason || '-'}</td>
-                        <td>{(Number(s.active_seconds || 0) / 3600).toFixed(2)}</td>
-                        <td>{(Number(s.idle_seconds || 0) / 3600).toFixed(2)}</td>
+                    {sessions.map((s) => {
+                      const act = Number(s.active_seconds || 0);
+                      const idle = Number(s.idle_seconds || 0);
+                      const tot = Math.max(1, act + idle);
+                      const pct = Math.round((act / tot) * 100);
+                      return (
+                        <tr key={s.session_id}>
+                          <td style={{ fontWeight: 700 }}>{s.employee_name}</td>
+                          <td>
+                            <code>{s.pc_id}</code>
+                          </td>
+                          <td>{s.work_date}</td>
+                          <td>{s.login_at}</td>
+                          <td>{s.logout_at || <span className="pill pill-ok">Running</span>}</td>
+                          <td>
+                            <span className="pill pill-muted">{formatSessionReason(s.logout_reason)}</span>
+                          </td>
+                          <td>{fmtDuration(act)}</td>
+                          <td>{fmtDuration(idle)}</td>
+                          <td>
+                            <div className="ratio-wrap">
+                              <div className="ratio-track">
+                                <div className="ratio-active" style={{ width: `${pct}%` }} />
+                              </div>
+                              <div className="ratio-labels">
+                                <span>{pct}% active</span>
+                                <span>{100 - pct}% idle</span>
+                              </div>
+                            </div>
+                          </td>
+                          <td>{s.screenshot_count}</td>
+                        </tr>
+                      );
+                    })}
+                    {sessions.length === 0 && (
+                      <tr>
+                        <td colSpan={10} style={{ textAlign: 'center', padding: 26, color: 'var(--muted)' }}>
+                          No sessions found for this selection.
+                        </td>
                       </tr>
-                    ))}
+                    )}
                   </tbody>
                 </table>
               </div>
             </div>
           )}
 
+          {/* PAGE 5: SCREENSHOTS */}
           {activePage === 'screenshots' && (
-            <>
-              <div className="between">
-                <div className="row">
-                  <label>Date (blank = all):</label>
-                  <input style={{ width: 135 }} value={shotDate} onChange={(e) => setShotDate(e.target.value)} />
-                  <button type="button" className="btn btn-primary" onClick={() => loadScreenshotsByDate(shotDate)}>
-                    Load Screenshots
-                  </button>
+            <div className="card">
+              <div className="card-header">
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <h2 className="card-title">Screenshots Gallery</h2>
+                    <span className="pill pill-blue">{screenshots.length} capture(s)</span>
+                  </div>
+                  <div className="card-sub">
+                    Browse captures in visual Grid or Table mode. Click any thumbnail to inspect or zoom fullscreen.
+                  </div>
                 </div>
-                <div className="row">
+                <div className="action-row">
+                  <select
+                    style={{ width: 175 }}
+                    value={shotEmpId}
+                    onChange={(e) => loadScreenshots(shotDate, e.target.value)}
+                  >
+                    <option value="">All Employees</option>
+                    {employees.map((e) => (
+                      <option key={e.employee_id} value={e.employee_id}>
+                        {e.name}
+                      </option>
+                    ))}
+                  </select>
+                  <DatePickerInput value={shotDate} onChange={setShotDate} width={145} />
                   <button
                     type="button"
-                    className="btn btn-secondary"
-                    onClick={async () => {
-                      if (!selectedShotId) return;
-                      const sh = screenshots.find((x) => x.screenshot_id === selectedShotId);
-                      const dest = await api.saveScreenshotCopy(
-                        selectedShotId,
-                        sh?.rel_path?.split('/').pop() || `${selectedShotId}.jpg`
-                      );
-                      if (dest) showToast('Saved copy');
-                    }}
+                    className="btn btn-primary btn-sm"
+                    onClick={() => loadScreenshots(shotDate, shotEmpId)}
                   >
-                    Save Copy
+                    Apply
                   </button>
                   <button
                     type="button"
-                    className="btn btn-danger"
-                    onClick={async () => {
-                      if (!selectedShotId) return;
-                      await api.deleteScreenshot(selectedShotId);
-                      setSelectedShotId('');
-                      await loadScreenshotsByDate(shotDate);
-                      showToast('Screenshot deleted');
-                    }}
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => loadScreenshots(todayIso(), shotEmpId)}
                   >
-                    Delete Selected
+                    Today
                   </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => loadScreenshots('', shotEmpId)}
+                  >
+                    All Dates
+                  </button>
+                  <div className="segmented-toggle">
+                    <button
+                      type="button"
+                      className={`segmented-btn ${shotViewMode === 'grid' ? 'active' : ''}`}
+                      onClick={() => setShotViewMode('grid')}
+                    >
+                      ⊞ Grid
+                    </button>
+                    <button
+                      type="button"
+                      className={`segmented-btn ${shotViewMode === 'table' ? 'active' : ''}`}
+                      onClick={() => setShotViewMode('table')}
+                    >
+                      ☰ Table
+                    </button>
+                  </div>
                 </div>
               </div>
 
-              <div className="two-col">
-                <div className="card">
-                  <div className="card-header">
-                    <h3 className="card-title">Screenshot Register (screenshot/&lt;username&gt;/)</h3>
-                  </div>
-                  <div className="table-wrap" style={{ maxHeight: 420 }}>
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Employee</th>
-                          <th>Date</th>
-                          <th>Captured At</th>
-                          <th>Source</th>
-                          <th>Project</th>
-                          <th>VPS Path</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {screenshots.map((sh) => (
-                          <tr
+              <div className="shot-layout">
+                <div>
+                  {shotViewMode === 'grid' ? (
+                    <div className="shot-grid">
+                      {screenshots.map((sh) => {
+                        const thumbUrl = shotThumbs[sh.screenshot_id] || '';
+                        const timeLabel = String(sh.captured_at || '').slice(11, 19) || sh.work_date;
+                        const fileName = String(sh.rel_path || '').split('/').pop() || sh.rel_path;
+                        return (
+                          <button
                             key={sh.screenshot_id}
-                            className={selectedShotId === sh.screenshot_id ? 'selected' : ''}
+                            type="button"
+                            className={`shot-thumb-card ${selectedShotId === sh.screenshot_id ? 'active' : ''}`}
                             onClick={() => setSelectedShotId(sh.screenshot_id)}
+                            onDoubleClick={() => {
+                              setSelectedShotId(sh.screenshot_id);
+                              setLightboxOpen(true);
+                            }}
                           >
-                            <td>{sh.employee_name}</td>
-                            <td>{sh.work_date}</td>
-                            <td>{sh.captured_at}</td>
-                            <td>{sh.source}</td>
-                            <td>{sh.project || '-'}</td>
-                            <td>{sh.rel_path}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-                <div className="card">
-                  <div className="card-header">
-                    <h3 className="card-title">Live VPS Preview</h3>
-                  </div>
-                  {shotPreviewUrl ? (
-                    <img
-                      src={shotPreviewUrl}
-                      alt="Screenshot"
-                      style={{ width: '100%', borderRadius: 6, border: '1px solid var(--border)' }}
-                    />
+                            <div className="shot-card-media">
+                              {thumbUrl ? (
+                                <img src={thumbUrl} alt={fileName} className="shot-card-img" />
+                              ) : (
+                                <span>Loading thumbnail...</span>
+                              )}
+                              <span className="shot-card-source">{sh.source || 'auto'}</span>
+                              <span className="shot-card-time">{timeLabel}</span>
+                            </div>
+                            <div className="shot-card-body">
+                              <div className="shot-card-name">{sh.employee_name}</div>
+                              <div className="shot-card-meta">
+                                {sh.work_date}
+                                {sh.project ? ` • ${sh.project}` : ''}
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })}
+                      {screenshots.length === 0 && (
+                        <div style={{ gridColumn: '1 / -1', textAlign: 'center', padding: 48, color: 'var(--muted)' }}>
+                          No captures found for this date or employee filter.
+                        </div>
+                      )}
+                    </div>
                   ) : (
-                    <div style={{ padding: 40, textAlign: 'center', color: 'var(--muted)' }}>
-                      Select a row to load preview from VPS
+                    <div className="table-wrap" style={{ maxHeight: 540, overflowY: 'auto' }}>
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>Employee</th>
+                            <th>Date</th>
+                            <th>Time</th>
+                            <th>Source</th>
+                            <th>File</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {screenshots.map((sh) => (
+                            <tr
+                              key={sh.screenshot_id}
+                              className={selectedShotId === sh.screenshot_id ? 'selected-row' : ''}
+                              onClick={() => setSelectedShotId(sh.screenshot_id)}
+                            >
+                              <td style={{ fontWeight: 700 }}>{sh.employee_name}</td>
+                              <td>{sh.work_date}</td>
+                              <td>{String(sh.captured_at || '').slice(11, 19) || sh.captured_at}</td>
+                              <td>
+                                <span className="pill pill-blue">{sh.source || 'auto'}</span>
+                              </td>
+                              <td style={{ maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {String(sh.rel_path || '').split('/').pop() || sh.rel_path}
+                              </td>
+                            </tr>
+                          ))}
+                          {screenshots.length === 0 && (
+                            <tr>
+                              <td colSpan={5} style={{ textAlign: 'center', padding: 30, color: 'var(--muted)' }}>
+                                No captures found.
+                              </td>
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
                     </div>
                   )}
                 </div>
+
+                <div className="shot-inspector">
+                  <div className="shot-inspector-head">
+                    <div>
+                      <div style={{ fontWeight: 800, fontSize: 13.5 }}>
+                        {selectedShot ? selectedShot.employee_name : 'Capture Inspector'}
+                      </div>
+                      <div style={{ fontSize: 11.5, color: 'var(--muted)' }}>
+                        {selectedShot
+                          ? `${selectedShot.work_date} • ${String(selectedShot.captured_at || '').slice(11, 19)}`
+                          : 'Select a thumbnail to inspect'}
+                      </div>
+                    </div>
+                    <div className="action-row">
+                      {screenshots.length > 1 && (
+                        <>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-xs"
+                            onClick={() => stepSelectedShot(-1)}
+                          >
+                            ‹ Prev
+                          </button>
+                          <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--muted)' }}>
+                            {selectedShotIndex >= 0 ? `${selectedShotIndex + 1} / ${screenshots.length}` : ''}
+                          </span>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-xs"
+                            onClick={() => stepSelectedShot(1)}
+                          >
+                            Next ›
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="shot-preview-box">
+                    {shotPreviewUrl ? (
+                      <>
+                        <img
+                          src={shotPreviewUrl}
+                          alt="Screenshot"
+                          className="shot-preview-img"
+                          onClick={() => setLightboxOpen(true)}
+                        />
+                        <span className="shot-zoom-hint">Click image to zoom fullscreen</span>
+                      </>
+                    ) : (
+                      <div style={{ color: '#94a3b8', padding: 40, textAlign: 'center' }}>
+                        {selectedShot ? 'Loading screenshot preview...' : 'Select a capture from the gallery'}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="shot-inspector-foot">
+                    <div className="shot-file-path" title={selectedShot?.rel_path || ''}>
+                      {selectedShot ? selectedShot.rel_path : 'No file selected'}
+                    </div>
+                    <div className="action-row">
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-xs"
+                        disabled={!shotPreviewUrl}
+                        onClick={() => setLightboxOpen(true)}
+                      >
+                        ⛶ Fullscreen
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-xs"
+                        disabled={!selectedShotId}
+                        onClick={async () => {
+                          if (!selectedShotId) return;
+                          const out = await api.saveScreenshotCopy(
+                            selectedShotId,
+                            selectedShot?.rel_path?.split('/').pop() || 'screenshot.png'
+                          );
+                          if (out) showToast(`Saved copy to ${out}`);
+                        }}
+                      >
+                        Save Copy
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-danger btn-xs"
+                        disabled={!selectedShotId}
+                        onClick={async () => {
+                          if (!selectedShotId) return;
+                          await api.deleteScreenshot(selectedShotId);
+                          setSelectedShotId('');
+                          await loadScreenshots(shotDate, shotEmpId);
+                          showToast('Screenshot deleted');
+                        }}
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  </div>
+                </div>
               </div>
-            </>
+            </div>
           )}
 
+          {/* PAGE 6: REPORTS & EXCEL */}
           {activePage === 'reports' && (
             <>
               <div className="card">
                 <div className="card-header">
-                  <h3 className="card-title">Excel Workbook Exports</h3>
-                  <p className="card-subtitle">
-                    Generates TRIPOLY_Master_Report.xlsx plus per-user screenshots.&lt;username&gt;.xlsx
-                  </p>
+                  <div>
+                    <h2 className="card-title">Excel Workbook Exports</h2>
+                    <div className="card-sub">
+                      Generates TRIPOLY_Master_Report.xlsx plus per-user workbooks (without Quality/Productivity columns).
+                    </div>
+                  </div>
                 </div>
-                <div className="row">
-                  <label>Output Folder:</label>
-                  <input value={excelDir} readOnly style={{ flex: 1 }} />
+                <div className="action-row" style={{ width: '100%' }}>
+                  <input value={excelDir} readOnly style={{ flex: 1, minWidth: 260 }} />
                   <button
                     type="button"
-                    className="btn btn-secondary"
+                    className="btn btn-ghost"
                     onClick={async () => setExcelDir(await api.chooseExcelDir())}
                   >
-                    Browse
+                    Browse Folder
                   </button>
                   <button
                     type="button"
                     className="btn btn-success"
                     onClick={async () => {
-                      const res = await api.generateAllExcel();
-                      showToast(`Generated Master + ${res.perUserPaths.length} user workbook(s)`);
-                      await api.openPath(res.masterPath);
+                      try {
+                        const res = await api.generateAllExcel();
+                        showToast(`Generated Master + ${res.perUserPaths.length} user workbook(s)`);
+                        await api.openPath(res.masterPath);
+                      } catch (err) {
+                        showToast(err.message, true);
+                      }
                     }}
                   >
                     Generate All Excel Files
@@ -1014,13 +2211,15 @@ export default function App() {
               </div>
 
               <div className="card">
-                <div className="between" style={{ marginBottom: 10 }}>
-                  <div className="row">
-                    <label>Date:</label>
-                    <input style={{ width: 130 }} value={repDate} onChange={(e) => setRepDate(e.target.value)} />
-                    <label>Employee:</label>
+                <div className="card-header">
+                  <div>
+                    <h2 className="card-title">Formatted Daily Summary Report</h2>
+                    <div className="card-sub">Generate, copy, print A4 PDF, or share directly via Email or WhatsApp.</div>
+                  </div>
+                  <div className="action-row">
+                    <DatePickerInput value={repDate} onChange={setRepDate} width={155} />
                     <select
-                      style={{ width: 210 }}
+                      style={{ width: 200 }}
                       value={repEmpName}
                       onChange={(e) => setRepEmpName(e.target.value)}
                     >
@@ -1033,296 +2232,471 @@ export default function App() {
                           <option key={name}>{name}</option>
                         ))}
                     </select>
-                    <button type="button" className="btn btn-primary" onClick={generateTextReport}>
+                    <button type="button" className="btn btn-primary btn-sm" onClick={generateTextReport}>
                       Generate Report
                     </button>
                   </div>
-                  <div className="row">
-                    <button
-                      type="button"
-                      className="btn btn-secondary"
-                      onClick={() => {
-                        navigator.clipboard.writeText(repText);
-                        showToast('Report copied');
-                      }}
-                    >
-                      Copy
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-ghost"
-                      onClick={() => {
-                        const escaped = repText
-                          .replace(/&/g, '&amp;')
-                          .replace(/</g, '&lt;')
-                          .replace(/>/g, '&gt;');
-                        api.printReportHtml(
-                          `<!doctype html><html><head><meta charset='utf-8'><title>TRIPOLY Report</title><style>body{font-family:Arial,sans-serif;margin:15mm}pre{white-space:pre-wrap;font-size:10pt}</style></head><body><h1>TRIPOLY STUDIO</h1><pre>${escaped}</pre></body></html>`
-                        );
-                      }}
-                    >
-                      Print A4
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-ghost"
-                      onClick={() => {
-                        const subj = encodeURIComponent(`TRIPOLY Daily Report - ${repDate}`);
-                        api.openExternal(`mailto:${REPORT_EMAILS.join(';')}?subject=${subj}&body=${encodeURIComponent(repText)}`);
-                      }}
-                    >
-                      Email
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-ghost"
-                      onClick={() =>
-                        api.openExternal(`https://wa.me/${ADMIN_PHONE}?text=${encodeURIComponent(repText)}`)
-                      }
-                    >
-                      WhatsApp
-                    </button>
-                  </div>
                 </div>
+
+                <div className="action-row" style={{ marginBottom: 12 }}>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    disabled={!repText}
+                    onClick={() => {
+                      navigator.clipboard.writeText(repText);
+                      showToast('Report copied to clipboard');
+                    }}
+                  >
+                    Copy Text
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    disabled={!repText}
+                    onClick={() => {
+                      const escaped = repText
+                        .replace(/&/g, '&amp;')
+                        .replace(/</g, '&lt;')
+                        .replace(/>/g, '&gt;');
+                      api.printReportHtml(
+                        `<!doctype html><html><head><meta charset='utf-8'><title>TRIPOLY Report</title><style>body{font-family:Arial,sans-serif;margin:15mm}pre{white-space:pre-wrap;font-size:10pt}</style></head><body><h1>TRIPOLY STUDIO</h1><pre>${escaped}</pre></body></html>`
+                      );
+                    }}
+                  >
+                    Print A4
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    disabled={!repText}
+                    onClick={() => {
+                      const subj = encodeURIComponent(`TRIPOLY Daily Report - ${repDate}`);
+                      api.openExternal(`mailto:${REPORT_EMAILS.join(';')}?subject=${subj}&body=${encodeURIComponent(repText)}`);
+                    }}
+                  >
+                    Send Email
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    disabled={!repText}
+                    onClick={() =>
+                      api.openExternal(`https://wa.me/${ADMIN_PHONE}?text=${encodeURIComponent(repText)}`)
+                    }
+                  >
+                    Send WhatsApp
+                  </button>
+                </div>
+
                 <textarea
-                  rows={14}
+                  rows={13}
+                  style={{ width: '100%', fontFamily: 'Consolas, monospace', fontSize: 12 }}
+                  placeholder="Click 'Generate Report' above to preview today's summary..."
                   value={repText}
                   onChange={(e) => setRepText(e.target.value)}
-                  style={{ fontFamily: 'Consolas, monospace', fontSize: 12 }}
                 />
               </div>
             </>
           )}
-        </div>
+        </main>
       </div>
+
+      {/* Lightbox Zoom Modal */}
+      {lightboxOpen && shotPreviewUrl && (
+        <div className="lightbox-backdrop" onClick={() => setLightboxOpen(false)}>
+          <img
+            src={shotPreviewUrl}
+            alt="Screenshot Zoom"
+            className="lightbox-img"
+            onClick={(e) => e.stopPropagation()}
+          />
+          <div
+            style={{ display: 'flex', alignItems: 'center', gap: 10, color: '#fff', flexWrap: 'wrap' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {activeLightboxPool.length > 1 && (
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => stepSelectedShot(-1)}>
+                ‹ Previous
+              </button>
+            )}
+            <span style={{ fontWeight: 600 }}>
+              {selectedShot ? `${selectedShot.employee_name} — ${selectedShot.captured_at}` : 'Screenshot Preview'}
+              {activeLightboxPool.length > 1 && selectedShotIndex >= 0
+                ? ` (${selectedShotIndex + 1} / ${activeLightboxPool.length})`
+                : ''}
+            </span>
+            {activeLightboxPool.length > 1 && (
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => stepSelectedShot(1)}>
+                Next ›
+              </button>
+            )}
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setLightboxOpen(false)}>
+              Close (Esc)
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Edit Employee Modal */}
       {editEmpModal && (
         <div className="modal-backdrop">
           <div className="modal-card">
-            <h3 style={{ marginTop: 0 }}>Edit Employee — {editEmpModal.name}</h3>
-            <div className="form-grid" style={{ marginBottom: 12 }}>
-              <label>Name</label>
-              <input
-                value={editEmpModal.name}
-                onChange={(e) => setEditEmpModal((m) => ({ ...m, name: e.target.value }))}
-              />
-              <label>Designation</label>
-              <select
-                value={editEmpModal.role}
-                onChange={(e) => setEditEmpModal((m) => ({ ...m, role: e.target.value }))}
-              >
-                {DESIGNATIONS.map((d) => (
-                  <option key={d}>{d}</option>
-                ))}
-              </select>
-              <label>PC ID</label>
-              <input
-                value={editEmpModal.pc_id}
-                onChange={(e) => setEditEmpModal((m) => ({ ...m, pc_id: e.target.value.toUpperCase() }))}
-              />
+            <div className="modal-head">
+              <h3 className="card-title">Edit Employee — {editEmpModal.name}</h3>
+              <button type="button" className="btn btn-ghost btn-xs" onClick={() => setEditEmpModal(null)}>
+                ✕
+              </button>
+            </div>
+            <div className="form-grid" style={{ marginBottom: 14 }}>
+              <div className="field">
+                <label>Name</label>
+                <input
+                  value={editEmpModal.name}
+                  onChange={(e) => setEditEmpModal((m) => ({ ...m, name: e.target.value }))}
+                />
+              </div>
+              <div className="field">
+                <label>Designation</label>
+                <select
+                  value={editEmpModal.role}
+                  onChange={(e) => setEditEmpModal((m) => ({ ...m, role: e.target.value }))}
+                >
+                  {DESIGNATIONS.map((d) => (
+                    <option key={d}>{d}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="field full">
+                <label>PC ID</label>
+                <input
+                  value={editEmpModal.pc_id}
+                  onChange={(e) => setEditEmpModal((m) => ({ ...m, pc_id: e.target.value.toUpperCase() }))}
+                />
+              </div>
             </div>
 
-            <label className="row" style={{ marginBottom: 10 }}>
+            <label className="toggle-line" style={{ marginBottom: 12 }}>
+              <span>Use Custom Per-Employee Policy Override</span>
               <input
                 type="checkbox"
-                style={{ width: 16 }}
+                style={{ width: 17, height: 17 }}
                 checked={editEmpModal.useOverride}
                 onChange={(e) => setEditEmpModal((m) => ({ ...m, useOverride: e.target.checked }))}
               />
-              Use Custom Per-Employee Policy Override
             </label>
 
             {editEmpModal.useOverride && (
-              <div className="form-grid" style={{ marginBottom: 12 }}>
-                <label>Idle Threshold (s)</label>
-                <input
-                  type="number"
-                  value={editEmpModal.idle_threshold_seconds}
-                  onChange={(e) =>
-                    setEditEmpModal((m) => ({ ...m, idle_threshold_seconds: e.target.value }))
-                  }
-                />
-                <label>Screenshot Interval (m)</label>
-                <input
-                  type="number"
-                  value={editEmpModal.screenshot_interval_minutes}
-                  onChange={(e) =>
-                    setEditEmpModal((m) => ({ ...m, screenshot_interval_minutes: e.target.value }))
-                  }
-                />
+              <div className="form-grid" style={{ marginBottom: 14 }}>
+                <div className="field">
+                  <label>Idle Threshold (seconds)</label>
+                  <input
+                    type="number"
+                    min={5}
+                    value={editEmpModal.idle_threshold_seconds}
+                    onChange={(e) =>
+                      setEditEmpModal((m) => ({ ...m, idle_threshold_seconds: e.target.value }))
+                    }
+                  />
+                </div>
+                <div className="field">
+                  <label>Screenshot Interval (seconds)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={editEmpModal.screenshot_interval_seconds}
+                    onChange={(e) =>
+                      setEditEmpModal((m) => ({ ...m, screenshot_interval_seconds: e.target.value }))
+                    }
+                  />
+                </div>
               </div>
             )}
 
-            <div className="between">
-              <button type="button" className="btn btn-secondary" onClick={() => setEditEmpModal(null)}>
+            <div className="toolbar" style={{ justifyContent: 'flex-end' }}>
+              <button type="button" className="btn btn-ghost" onClick={() => setEditEmpModal(null)}>
                 Cancel
               </button>
               <button
                 type="button"
                 className="btn btn-primary"
                 onClick={async () => {
-                  const payload = {
-                    name: editEmpModal.name,
-                    role: editEmpModal.role,
-                    pc_id: editEmpModal.pc_id,
-                  };
-                  if (editEmpModal.useOverride) {
-                    payload.policy_override = {
-                      idle_threshold_seconds: Math.max(5, Number(editEmpModal.idle_threshold_seconds || 60)),
-                      screenshot_interval_minutes: Math.max(0, Number(editEmpModal.screenshot_interval_minutes || 10)),
-                      pause_screenshots_when_idle: true,
-                      shift_cutoff_time: '19:00',
+                  try {
+                    const payload = {
+                      name: editEmpModal.name,
+                      role: editEmpModal.role,
+                      pc_id: editEmpModal.pc_id,
                     };
-                  } else {
-                    payload.clear_policy_override = true;
+                    if (editEmpModal.useOverride) {
+                      const ovIdleRaw = Number.parseInt(editEmpModal.idle_threshold_seconds, 10);
+                      const ovShotRaw = Number.parseInt(editEmpModal.screenshot_interval_seconds, 10);
+                      const ovShot = Number.isNaN(ovShotRaw) ? 600 : Math.max(0, ovShotRaw);
+                      payload.policy_override = {
+                        idle_threshold_seconds: Number.isNaN(ovIdleRaw) ? 60 : Math.max(5, ovIdleRaw),
+                        screenshot_interval_seconds: ovShot,
+                        screenshot_interval_minutes: ovShot === 0 ? 0 : Math.max(1, Math.round(ovShot / 60)),
+                        pause_screenshots_when_idle: true,
+                        shift_cutoff_time: '19:00',
+                      };
+                    } else {
+                      payload.clear_policy_override = true;
+                    }
+                    await api.updateEmployee(editEmpModal.employee_id, payload);
+                    setEditEmpModal(null);
+                    await refreshAll();
+                    showToast('Employee updated');
+                  } catch (err) {
+                    showToast(err.message, true);
                   }
-                  await api.updateEmployee(editEmpModal.employee_id, payload);
-                  setEditEmpModal(null);
-                  await refreshAll();
-                  showToast('Employee profile updated');
                 }}
               >
-                Save Changes
+                Save Employee
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Add/Edit Work Data Modal */}
+      {/* Daily Work Data Modal */}
       {workModal && (
         <div className="modal-backdrop">
           <div className="modal-card">
-            <h3 style={{ marginTop: 0 }}>Daily Work Data — {workModal.employee_name}</h3>
-            <div className="form-grid" style={{ marginBottom: 12 }}>
-              <label>Date (YYYY-MM-DD)</label>
-              <input
-                value={workModal.work_date}
-                onChange={(e) => setWorkModal((m) => ({ ...m, work_date: e.target.value }))}
-              />
-              <label>Project / Client</label>
-              <input
-                value={workModal.project}
-                onChange={(e) => setWorkModal((m) => ({ ...m, project: e.target.value }))}
-              />
-              <label>Office In</label>
-              <input
-                value={workModal.office_in}
-                onChange={(e) => setWorkModal((m) => ({ ...m, office_in: e.target.value }))}
-                placeholder="09:30 AM"
-              />
-              <label>Desktop Start</label>
-              <input
-                value={workModal.desktop_in}
-                onChange={(e) => setWorkModal((m) => ({ ...m, desktop_in: e.target.value }))}
-                placeholder="09:35 AM"
-              />
-              <label>System Exit</label>
-              <input
-                value={workModal.system_out}
-                onChange={(e) => setWorkModal((m) => ({ ...m, system_out: e.target.value }))}
-                placeholder="06:30 PM"
-              />
-              <label>Work Hours</label>
-              <input
-                value={workModal.work_hours}
-                onChange={(e) => setWorkModal((m) => ({ ...m, work_hours: e.target.value }))}
-              />
-              <label>Status</label>
-              <select
-                value={workModal.status}
-                onChange={(e) => setWorkModal((m) => ({ ...m, status: e.target.value }))}
-              >
-                {['Not Started', 'In Progress', 'Completed', 'On Hold', 'Blocked'].map((s) => (
-                  <option key={s}>{s}</option>
-                ))}
-              </select>
-              <label>Quality (1-5)</label>
-              <input
-                value={workModal.quality}
-                onChange={(e) => setWorkModal((m) => ({ ...m, quality: e.target.value }))}
-              />
-              <label>Productivity (1-5)</label>
-              <input
-                value={workModal.productivity}
-                onChange={(e) => setWorkModal((m) => ({ ...m, productivity: e.target.value }))}
-              />
-              <label>Task / Progress</label>
-              <textarea
-                rows={3}
-                value={workModal.task}
-                onChange={(e) => setWorkModal((m) => ({ ...m, task: e.target.value }))}
-              />
-              <label>Admin Remarks</label>
-              <textarea
-                rows={2}
-                value={workModal.remarks}
-                onChange={(e) => setWorkModal((m) => ({ ...m, remarks: e.target.value }))}
-              />
+            <div className="modal-head">
+              <h3 className="card-title">
+                {workModal.record_id ? 'Edit' : 'Add'} Work Entry — {workModal.employee_name}
+              </h3>
+              <button type="button" className="btn btn-ghost btn-xs" onClick={() => setWorkModal(null)}>
+                ✕
+              </button>
             </div>
 
-            <div className="between">
-              <button type="button" className="btn btn-secondary" onClick={() => setWorkModal(null)}>
+            <div className="form-grid" style={{ marginBottom: 14 }}>
+              <div className="field">
+                <label>Work Date</label>
+                <DatePickerInput
+                  value={workModal.work_date}
+                  onChange={(val) => setWorkModal((m) => ({ ...m, work_date: val }))}
+                />
+              </div>
+
+              <div className="field">
+                <label>Lunch Time</label>
+                <div className="lunch-badge">🍽 {workModal.lunch_time || '1:30 PM to 2:30 PM'}</div>
+              </div>
+
+              <div className="field full">
+                <label>Project(s)</label>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <input
+                    style={{ flex: 1 }}
+                    placeholder="Type a project name and press Enter or + Add"
+                    value={workModal.projectDraft}
+                    onChange={(e) => setWorkModal((m) => ({ ...m, projectDraft: e.target.value }))}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        const val = workModal.projectDraft.trim();
+                        if (!val) return;
+                        setWorkModal((m) => ({
+                          ...m,
+                          projects: m.projects.some((p) => p.toLowerCase() === val.toLowerCase())
+                            ? m.projects
+                            : [...m.projects, val],
+                          projectDraft: '',
+                        }));
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    onClick={() => {
+                      const val = workModal.projectDraft.trim();
+                      if (!val) return;
+                      setWorkModal((m) => ({
+                        ...m,
+                        projects: m.projects.some((p) => p.toLowerCase() === val.toLowerCase())
+                          ? m.projects
+                          : [...m.projects, val],
+                        projectDraft: '',
+                      }));
+                    }}
+                  >
+                    + Add
+                  </button>
+                </div>
+                {workModal.projects.length > 0 && (
+                  <div className="project-chips">
+                    {workModal.projects.map((proj) => (
+                      <span key={proj} className="project-chip">
+                        {proj}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setWorkModal((m) => ({
+                              ...m,
+                              projects: m.projects.filter((p) => p !== proj),
+                            }))
+                          }
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="field">
+                <label>Office In</label>
+                <TimePickerInput
+                  value={workModal.office_in}
+                  onChange={(val) => setWorkModal((m) => ({ ...m, office_in: val }))}
+                  placeholder="09:30 AM"
+                />
+              </div>
+
+              <div className="field">
+                <label>Desktop Start</label>
+                <TimePickerInput
+                  value={workModal.desktop_in}
+                  onChange={(val) => setWorkModal((m) => ({ ...m, desktop_in: val }))}
+                  placeholder="09:35 AM"
+                />
+              </div>
+
+              <div className="field">
+                <label>System Exit</label>
+                <TimePickerInput
+                  value={workModal.system_out}
+                  onChange={(val) => setWorkModal((m) => ({ ...m, system_out: val }))}
+                  placeholder="06:30 PM"
+                />
+              </div>
+
+              <div className="field">
+                <label>Work Hours</label>
+                <input
+                  value={workModal.work_hours}
+                  placeholder="e.g. 8.5"
+                  onChange={(e) => setWorkModal((m) => ({ ...m, work_hours: e.target.value }))}
+                />
+              </div>
+
+              <div className="field full">
+                <label>Status</label>
+                <div className="status-pills-row">
+                  {STATUS_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      className={`status-choice ${opt.className} ${
+                        workModal.status === opt.value ? 'active' : ''
+                      }`}
+                      onClick={() => setWorkModal((m) => ({ ...m, status: opt.value }))}
+                    >
+                      {opt.value}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="field full">
+                <label>Task / Progress</label>
+                <textarea
+                  value={workModal.task}
+                  onChange={(e) => setWorkModal((m) => ({ ...m, task: e.target.value }))}
+                />
+              </div>
+
+              <div className="field full">
+                <label>Remarks / Notes</label>
+                <textarea
+                  value={workModal.remarks}
+                  onChange={(e) => setWorkModal((m) => ({ ...m, remarks: e.target.value }))}
+                />
+              </div>
+            </div>
+
+            <div className="toolbar" style={{ justifyContent: 'flex-end' }}>
+              <button type="button" className="btn btn-ghost" onClick={() => setWorkModal(null)}>
                 Cancel
               </button>
               <button
                 type="button"
                 className="btn btn-primary"
                 onClick={async () => {
-                  const wh = String(workModal.work_hours || '').trim();
-                  await api.upsertRecord(workModal.employee_id, {
-                    work_date: workModal.work_date.trim(),
-                    project: workModal.project.trim(),
-                    office_in: workModal.office_in.trim(),
-                    desktop_in: workModal.desktop_in.trim(),
-                    system_out: workModal.system_out.trim(),
-                    break_hours: 0.5,
-                    work_hours: wh ? Number(wh) : null,
-                    status: workModal.status,
-                    quality: workModal.quality.trim(),
-                    productivity: workModal.productivity.trim(),
-                    task: workModal.task.trim(),
-                    remarks: workModal.remarks.trim(),
-                    updated_by: 'admin',
-                  });
-                  setWorkModal(null);
-                  await refreshAll();
-                  showToast(`Saved work data for ${workModal.employee_name}`);
+                  try {
+                    const wh = String(workModal.work_hours || '').trim();
+                    const finalProjects = [...workModal.projects];
+                    const draft = workModal.projectDraft.trim();
+                    if (draft && !finalProjects.some((p) => p.toLowerCase() === draft.toLowerCase())) {
+                      finalProjects.push(draft);
+                    }
+                    await api.upsertRecord(workModal.employee_id, {
+                      record_id: workModal.record_id || undefined,
+                      work_date: workModal.work_date.trim(),
+                      projects: finalProjects,
+                      project: finalProjects.join(', '),
+                      office_in: workModal.office_in.trim(),
+                      desktop_in: workModal.desktop_in.trim(),
+                      system_out: workModal.system_out.trim(),
+                      lunch_time: workModal.lunch_time || '1:30 PM to 2:30 PM',
+                      break_hours: 1,
+                      work_hours: wh ? Number(wh) : null,
+                      status: workModal.status,
+                      task: workModal.task.trim(),
+                      remarks: workModal.remarks.trim(),
+                      updated_by: 'admin',
+                    });
+                    setWorkModal(null);
+                    await refreshAll();
+                    showToast('Daily work record saved');
+                  } catch (err) {
+                    showToast(err.message, true);
+                  }
                 }}
               >
-                Save User Data
+                Save Work Data
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Change Password Modal */}
+      {/* Change Admin Password Modal */}
       {pwModalOpen && (
         <div className="modal-backdrop">
           <div className="modal-card" style={{ maxWidth: 420 }}>
-            <h3 style={{ marginTop: 0 }}>Change Admin Password</h3>
-            <input
-              type="password"
-              placeholder="New password (min 8 chars)"
-              value={newAdminPw}
-              onChange={(e) => setNewAdminPw(e.target.value)}
-              style={{ marginBottom: 14 }}
-            />
-            <div className="between">
-              <button type="button" className="btn btn-secondary" onClick={() => setPwModalOpen(false)}>
+            <div className="modal-head">
+              <h3 className="card-title">Change Admin Password</h3>
+              <button type="button" className="btn btn-ghost btn-xs" onClick={() => setPwModalOpen(false)}>
+                ✕
+              </button>
+            </div>
+            <div className="field" style={{ marginBottom: 14 }}>
+              <label>New Password (min 8 characters)</label>
+              <input
+                type="password"
+                value={newAdminPw}
+                onChange={(e) => setNewAdminPw(e.target.value)}
+              />
+            </div>
+            <div className="toolbar" style={{ justifyContent: 'flex-end' }}>
+              <button type="button" className="btn btn-ghost" onClick={() => setPwModalOpen(false)}>
                 Cancel
               </button>
               <button
                 type="button"
                 className="btn btn-primary"
                 onClick={async () => {
-                  if (newAdminPw.length < 8) return showToast('Use at least 8 characters');
-                  await api.changePassword(newAdminPw);
-                  setNewAdminPw('');
-                  setPwModalOpen(false);
-                  showToast('Admin password updated');
+                  try {
+                    await api.changePassword(newAdminPw);
+                    setPwModalOpen(false);
+                    showToast('Admin password updated');
+                  } catch (err) {
+                    showToast(err.message, true);
+                  }
                 }}
               >
                 Update Password
@@ -1332,7 +2706,7 @@ export default function App() {
         </div>
       )}
 
-      {toast && <div className="toast">{toast}</div>}
+      {toast.text && <div className={`toast ${toast.isError ? 'error' : ''}`}>{toast.text}</div>}
     </div>
   );
 }

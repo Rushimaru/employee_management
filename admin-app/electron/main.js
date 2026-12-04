@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
-const { exportMasterExcel } = require(
+const { exportMasterExcel, exportUserExcel } = require(
   fs.existsSync(path.join(__dirname, 'excelExport.bundle.cjs'))
     ? './excelExport.bundle.cjs'
     : './excelExport'
@@ -281,6 +281,22 @@ function registerIpcHandlers() {
     const bundle = await apiJson('/api/admin/export-bundle');
     const dir = loadSettings().excel_output_dir || path.join(app.getPath('userData'), 'excel');
     return exportMasterExcel(bundle, dir);
+  });
+
+  ipcMain.handle('admin:generate-employee-excel', async (_e, { employeeId, employeeName } = {}) => {
+    const qs = employeeId ? `?employee_id=${encodeURIComponent(employeeId)}` : '';
+    const bundle = await apiJson(`/api/admin/export-bundle${qs}`);
+    const dir = loadSettings().excel_output_dir || path.join(app.getPath('userData'), 'excel');
+    const emp = (bundle.employees || []).find((e) => e.employee_id === employeeId);
+    const username = emp?.name || employeeName || 'employee';
+    const filePath = await exportUserExcel({
+      username,
+      sessions: bundle.sessions || [],
+      workRecords: bundle.work_records || [],
+      screenshots: bundle.screenshots || [],
+      excelDir: dir,
+    });
+    return { filePath };
   });
 
   ipcMain.handle('admin:open-path', (_e, targetPath) => {

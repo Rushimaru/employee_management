@@ -44,6 +44,29 @@ let dailyActivity = null;
 let currentTrackerState = 'Idle';
 let tickPersistCounter = 0;
 
+function parseTimeMinutes(hhmm) {
+  const m = String(hhmm || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (!Number.isInteger(h) || !Number.isInteger(min) || h < 0 || h > 23 || min < 0 || min > 59) {
+    return null;
+  }
+  return h * 60 + min;
+}
+
+function isNowInLunchWindow(policy) {
+  const startM = parseTimeMinutes(policy?.lunch_start_time || '13:30');
+  const endM = parseTimeMinutes(policy?.lunch_end_time || '14:30');
+  if (startM === null || endM === null || startM === endM) return false;
+  const now = new Date();
+  const curM = now.getHours() * 60 + now.getMinutes();
+  if (startM < endM) {
+    return curM >= startM && curM < endM;
+  }
+  return curM >= startM || curM < endM;
+}
+
 function getAssetPath(name) {
   return path.join(__dirname, '..', 'assets', name);
 }
@@ -134,9 +157,7 @@ function getSnapshot() {
     tracker_state: currentTrackerState,
     daily_active_seconds: dailyActivity?.active_seconds || 0,
     daily_idle_seconds: dailyActivity?.idle_seconds || 0,
-    last_capture_label: lastCaptureLabel,
     work_records: empId ? store.listWorkRecords(empId) : [],
-    screenshots: empId ? store.listScreenshots(empId) : [],
     sessions: empId ? store.listSessions(empId) : [],
     auto_start_enabled: Boolean(app.getLoginItemSettings().openAtLogin),
   };
@@ -188,12 +209,16 @@ function ensureSessionStarted() {
 }
 
 async function captureScheduledScreenshot(policy) {
-  const intervalMin = Number(policy.screenshot_interval_minutes || 0);
-  if (intervalMin <= 0) return;
+  const intervalSec = Number(
+    policy.screenshot_interval_seconds ??
+      (policy.screenshot_interval_minutes ? Number(policy.screenshot_interval_minutes) * 60 : 0)
+  );
+  if (intervalSec <= 0) return;
+  if (currentTrackerState === 'Lunch Break') return;
   if (policy.pause_screenshots_when_idle && currentTrackerState === 'Idle') return;
 
   const nowMs = Date.now();
-  if (lastCaptureMs > 0 && nowMs - lastCaptureMs < intervalMin * 60 * 1000) {
+  if (lastCaptureMs > 0 && nowMs - lastCaptureMs < intervalSec * 1000) {
     return;
   }
 
@@ -263,21 +288,25 @@ function startActivityTracker() {
     const threshold = Math.max(5, Number(policy.idle_threshold_seconds || 60));
     const idleSec = powerMonitor.getSystemIdleTime();
     const isIdle = idleSec >= threshold;
-    currentTrackerState = isIdle ? 'Idle' : 'Active';
-
+    const inLunch = isNowInLunchWindow(policy);
     const now = nowIsoSeconds();
     currentSession.last_seen_at = now;
-    if (isIdle) {
+
+    if (isIdle && inLunch) {
+      currentTrackerState = 'Lunch Break';
+    } else if (isIdle) {
+      currentTrackerState = 'Idle';
       currentSession.idle_seconds += 1;
       dailyActivity.idle_seconds += 1;
     } else {
+      currentTrackerState = 'Active';
       currentSession.active_seconds += 1;
       dailyActivity.active_seconds += 1;
     }
     dailyActivity.updated_at = now;
 
     tickPersistCounter += 1;
-    if (tickPersistCounter >= 15) {
+    if (tickPersistCounter >= 5) {
       tickPersistCounter = 0;
       store.upsertSession(currentSession, { enqueueSync: true, persist: false });
       store.upsertActivityDaily(dailyActivity, { enqueueSync: true, persist: true });
@@ -372,6 +401,9 @@ async function checkEnrollmentStatusRemote() {
       clearInterval(pendingPollTimer);
       pendingPollTimer = null;
     }
+    if (app.isPackaged && store.loadSettings().auto_start !== false) {
+      app.setLoginItemSettings({ openAtLogin: true });
+    }
     startActivityTracker();
     if (!syncTimer) {
       syncTimer = setInterval(() => runSyncCycle().catch(() => {}), 15000);
@@ -451,6 +483,11 @@ function createWindow() {
       mainWindow.hide();
     }
   });
+
+  mainWindow.on('session-end', () => {
+    isQuitting = true;
+    closeSessionAndFlush('system_close').finally(() => app.quit());
+  });
 }
 
 function createTray() {
@@ -470,7 +507,6 @@ function createTray() {
 
   const contextMenu = Menu.buildFromTemplate([
     { label: 'Open Workboard', click: () => openTab('workboard') },
-    { label: 'My Hours & Screenshots', click: () => openTab('screenshots') },
     { label: 'Sessions & Logs', click: () => openTab('sessions') },
     { type: 'separator' },
     { label: 'Sync Now', click: () => runSyncCycle().catch(() => {}) },
@@ -539,13 +575,19 @@ function registerIpcHandlers() {
 
   ipcMain.handle('employee:save-work-record', (_e, record) => {
     const profile = store.loadProfile();
-    const existing = store.getWorkRecord(profile.employee_id, record.work_date);
+    const projectsList = Array.isArray(record.projects)
+      ? record.projects.map((p) => String(p).trim()).filter(Boolean)
+      : [];
     const saved = store.upsertWorkRecord(
       {
         ...record,
-        record_id: existing?.record_id || record.record_id || crypto.randomUUID(),
+        record_id: record.record_id || crypto.randomUUID(),
         employee_id: profile.employee_id,
         employee_name: profile.name,
+        projects: projectsList,
+        project: record.project || projectsList.join(', '),
+        lunch_time: record.lunch_time || '1:30 PM to 2:30 PM',
+        break_hours: Number(record.break_hours ?? 1) || 1,
         updated_by: 'employee',
         updated_at: nowIsoSeconds(),
       },
@@ -555,9 +597,9 @@ function registerIpcHandlers() {
     return { saved, snapshot: getSnapshot() };
   });
 
-  ipcMain.handle('employee:load-work-record', (_e, workDate) => {
+  ipcMain.handle('employee:load-work-record', (_e, workDate, recordId = null) => {
     const profile = store.loadProfile();
-    return store.getWorkRecord(profile.employee_id, workDate);
+    return store.getWorkRecord(profile.employee_id, workDate, recordId);
   });
 
   ipcMain.handle('employee:upload-manual-screenshots', async (_e, { work_date, project }) => {
@@ -672,11 +714,31 @@ if (!gotLock) {
     powerMonitor.on('shutdown', (event) => {
       event.preventDefault();
       isQuitting = true;
-      closeSessionAndFlush('shutdown').finally(() => app.quit());
+      closeSessionAndFlush('system_close').finally(() => app.quit());
+    });
+
+    powerMonitor.on('suspend', () => {
+      if (currentSession) {
+        closeSessionAndFlush('system_close').catch(() => {});
+      }
+    });
+
+    powerMonitor.on('resume', () => {
+      const curProfile = store.loadProfile();
+      if (curProfile.approval_status === 'approved' && curProfile.device_token && !currentSession) {
+        startActivityTracker();
+        if (!syncTimer) {
+          syncTimer = setInterval(() => runSyncCycle().catch(() => {}), 15000);
+        }
+        runSyncCycle().catch(() => {});
+      }
     });
 
     const profile = store.loadProfile();
     if (profile.approval_status === 'approved' && profile.device_token) {
+      if (app.isPackaged && store.loadSettings().auto_start !== false) {
+        app.setLoginItemSettings({ openAtLogin: true });
+      }
       startActivityTracker();
       syncTimer = setInterval(() => runSyncCycle().catch(() => {}), 15000);
       runSyncCycle().catch(() => {});
@@ -690,7 +752,7 @@ if (!gotLock) {
     if (!isQuitting && currentSession) {
       event.preventDefault();
       isQuitting = true;
-      await closeSessionAndFlush('manual_logout');
+      await closeSessionAndFlush('system_close');
       app.quit();
     }
   });

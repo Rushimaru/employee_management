@@ -106,30 +106,50 @@ export class TripolyService {
 
   // ---- Policy ----
 
+  _normalizePolicy(raw, base = DEFAULT_POLICY) {
+    const src = raw || {};
+    const idleRaw = src.idle_threshold_seconds ?? base.idle_threshold_seconds ?? 60;
+    let shotSecRaw = src.screenshot_interval_seconds;
+    if (shotSecRaw === undefined || shotSecRaw === null) {
+      if (src.screenshot_interval_minutes !== undefined && src.screenshot_interval_minutes !== null) {
+        shotSecRaw = Number(src.screenshot_interval_minutes) * 60;
+      } else {
+        shotSecRaw = base.screenshot_interval_seconds ?? 600;
+      }
+    }
+    return {
+      idle_threshold_seconds: Math.min(86400, Math.max(5, Number.parseInt(idleRaw, 10) || 60)),
+      screenshot_interval_seconds: Math.min(86400, Math.max(0, Number.parseInt(shotSecRaw, 10) || 0)),
+      pause_screenshots_when_idle: Boolean(src.pause_screenshots_when_idle ?? base.pause_screenshots_when_idle ?? true),
+      shift_start_time: String(src.shift_start_time || base.shift_start_time || '09:30').slice(0, 10),
+      shift_cutoff_time: String(src.shift_cutoff_time || base.shift_cutoff_time || '19:00').slice(0, 10),
+      lunch_start_time: String(src.lunch_start_time || base.lunch_start_time || '13:30').slice(0, 10),
+      lunch_end_time: String(src.lunch_end_time || base.lunch_end_time || '14:30').slice(0, 10),
+    };
+  }
+
   async getGlobalPolicy() {
     const doc = await this.db.settings.findOne({ _id: 'global_policy' }, { projection: { _id: 0 } });
-    return doc || { ...DEFAULT_POLICY };
+    return this._normalizePolicy(doc, DEFAULT_POLICY);
   }
 
   async updateGlobalPolicy(policy) {
     const clean = {
-      idle_threshold_seconds: Math.min(7200, Math.max(5, Number.parseInt(policy?.idle_threshold_seconds ?? 60, 10) || 60)),
-      screenshot_interval_minutes: Math.min(
-        240,
-        Math.max(0, Number.parseInt(policy?.screenshot_interval_minutes ?? 10, 10) || 0)
-      ),
-      pause_screenshots_when_idle: Boolean(policy?.pause_screenshots_when_idle ?? true),
-      shift_cutoff_time: String(policy?.shift_cutoff_time || '19:00').slice(0, 10),
+      ...this._normalizePolicy(policy, DEFAULT_POLICY),
       updated_at: nowIsoSeconds(),
     };
-    await this.db.settings.updateOne({ _id: 'global_policy' }, { $set: clean }, { upsert: true });
+    await this.db.settings.updateOne(
+      { _id: 'global_policy' },
+      { $set: clean, $unset: { screenshot_interval_minutes: '' } },
+      { upsert: true }
+    );
     return clean;
   }
 
   async getEffectivePolicy(employee) {
     const base = await this.getGlobalPolicy();
     if (employee && employee.policy_override && typeof employee.policy_override === 'object') {
-      return { ...base, ...employee.policy_override };
+      return this._normalizePolicy(employee.policy_override, base);
     }
     return base;
   }
@@ -339,7 +359,7 @@ export class TripolyService {
     if (updatesIn.clear_policy_override) {
       updates.policy_override = null;
     } else if (updatesIn.policy_override !== undefined && updatesIn.policy_override !== null) {
-      updates.policy_override = updatesIn.policy_override;
+      updates.policy_override = this._normalizePolicy(updatesIn.policy_override, DEFAULT_POLICY);
     }
 
     await this.db.employees.updateOne({ employee_id: employeeId }, { $set: updates });
@@ -393,15 +413,23 @@ export class TripolyService {
 
     const workRecords = Array.isArray(payload.work_records) ? payload.work_records : [];
     for (const rec of workRecords) {
+      const recordId = rec.record_id || crypto.randomUUID();
+      const projectsList = Array.isArray(rec.projects)
+        ? rec.projects.map((p) => String(p).trim()).filter(Boolean)
+        : [];
       const doc = {
         ...rec,
-        record_id: rec.record_id || crypto.randomUUID(),
+        record_id: recordId,
         employee_id: empId,
         employee_name: empName,
+        projects: projectsList,
+        project: rec.project || projectsList.join(', '),
+        lunch_time: rec.lunch_time || '1:30 PM to 2:30 PM',
+        break_hours: Number(rec.break_hours ?? 1) || 1,
         updated_at: rec.updated_at || nowIsoSeconds(),
       };
       await this.db.workRecords.updateOne(
-        { employee_id: empId, work_date: doc.work_date },
+        { record_id: recordId },
         { $set: doc },
         { upsert: true }
       );
@@ -464,21 +492,22 @@ export class TripolyService {
     if (!emp) {
       throw new HttpError(404, 'Employee not found.');
     }
-    const existing = await this.db.workRecords.findOne(
-      { employee_id: employeeId, work_date: rec.work_date },
-      { projection: { _id: 0 } }
-    );
-    const recordId = existing?.record_id || rec.record_id || crypto.randomUUID();
+    const recordId = rec.record_id || crypto.randomUUID();
+    const projectsList = Array.isArray(rec.projects)
+      ? rec.projects.map((p) => String(p).trim()).filter(Boolean)
+      : [];
     const doc = {
       record_id: recordId,
       employee_id: employeeId,
       employee_name: emp.name,
       work_date: rec.work_date,
-      project: rec.project || '',
+      projects: projectsList,
+      project: rec.project || projectsList.join(', '),
       office_in: rec.office_in || '',
       desktop_in: rec.desktop_in || '',
       system_out: rec.system_out || '',
-      break_hours: Number(rec.break_hours ?? 0.5) || 0.5,
+      lunch_time: rec.lunch_time || '1:30 PM to 2:30 PM',
+      break_hours: Number(rec.break_hours ?? 1) || 1,
       work_hours: rec.work_hours ?? null,
       status: rec.status || 'In Progress',
       quality: rec.quality || '',
@@ -489,7 +518,7 @@ export class TripolyService {
       updated_at: nowIsoSeconds(),
     };
     await this.db.workRecords.updateOne(
-      { employee_id: employeeId, work_date: doc.work_date },
+      { record_id: recordId },
       { $set: doc },
       { upsert: true }
     );

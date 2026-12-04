@@ -65,11 +65,9 @@ async function exportUserExcel({ username, sessions, workRecords, screenshots, e
     'Office In',
     'Desktop Start',
     'System Exit',
-    'Lunch Hours',
+    'Lunch Time',
     'Work Hours',
     'Status',
-    'Quality',
-    'Productivity',
     'Task / Progress',
     'Remarks',
     'Updated By',
@@ -77,15 +75,13 @@ async function exportUserExcel({ username, sessions, workRecords, screenshots, e
   for (const r of workRecords || []) {
     wsWork.addRow([
       r.work_date || '',
-      r.project || '',
+      r.project || (Array.isArray(r.projects) ? r.projects.join(', ') : ''),
       r.office_in || '',
       r.desktop_in || '',
       r.system_out || '',
-      r.break_hours ?? 0.5,
+      r.lunch_time || '1:30 PM to 2:30 PM',
       r.work_hours ?? '',
       r.status || '',
-      r.quality || '',
-      r.productivity || '',
       r.task || '',
       r.remarks || '',
       r.updated_by || 'employee',
@@ -130,11 +126,14 @@ async function exportMasterExcel(bundle, excelDir) {
     'Last IP',
     'Approval Status',
     'Idle Threshold (s)',
-    'Screenshot Interval (m)',
+    'Screenshot Interval (s)',
   ]);
   const sortedEmps = [...employees].sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
   for (const e of sortedEmps) {
     const ov = e.policy_override || {};
+    const shotSec =
+      ov.screenshot_interval_seconds ??
+      (ov.screenshot_interval_minutes !== undefined ? Number(ov.screenshot_interval_minutes) * 60 : 'Global');
     wsEmp.addRow([
       e.name || '',
       e.role || '',
@@ -143,7 +142,7 @@ async function exportMasterExcel(bundle, excelDir) {
       e.last_ip || '',
       e.approval_status || '',
       ov.idle_threshold_seconds ?? 'Global',
-      ov.screenshot_interval_minutes ?? 'Global',
+      shotSec,
     ]);
   }
 
@@ -186,11 +185,9 @@ async function exportMasterExcel(bundle, excelDir) {
     'Office In',
     'Desktop Start',
     'System Exit',
-    'Lunch Hours',
+    'Lunch Time',
     'Work Hours',
     'Status',
-    'Quality',
-    'Productivity',
     'Task / Progress',
     'Remarks',
     'Updated By',
@@ -199,15 +196,13 @@ async function exportMasterExcel(bundle, excelDir) {
     wsWork.addRow([
       r.employee_name || '',
       r.work_date || '',
-      r.project || '',
+      r.project || (Array.isArray(r.projects) ? r.projects.join(', ') : ''),
       r.office_in || '',
       r.desktop_in || '',
       r.system_out || '',
-      r.break_hours ?? 0.5,
+      r.lunch_time || '1:30 PM to 2:30 PM',
       r.work_hours ?? '',
       r.status || '',
-      r.quality || '',
-      r.productivity || '',
       r.task || '',
       r.remarks || '',
       r.updated_by || 'employee',

@@ -77,12 +77,32 @@ class LocalEmployeeStore {
     return merged;
   }
 
+  _normalizePolicy(policy) {
+    const src = policy || {};
+    let shotSec = src.screenshot_interval_seconds;
+    if (shotSec === undefined || shotSec === null) {
+      shotSec =
+        src.screenshot_interval_minutes !== undefined && src.screenshot_interval_minutes !== null
+          ? Number(src.screenshot_interval_minutes) * 60
+          : DEFAULT_POLICY.screenshot_interval_seconds;
+    }
+    return {
+      idle_threshold_seconds: Math.max(5, Number(src.idle_threshold_seconds ?? DEFAULT_POLICY.idle_threshold_seconds)),
+      screenshot_interval_seconds: Math.max(0, Number(shotSec || 0)),
+      pause_screenshots_when_idle: Boolean(src.pause_screenshots_when_idle ?? true),
+      shift_start_time: String(src.shift_start_time || DEFAULT_POLICY.shift_start_time),
+      shift_cutoff_time: String(src.shift_cutoff_time || DEFAULT_POLICY.shift_cutoff_time),
+      lunch_start_time: String(src.lunch_start_time || DEFAULT_POLICY.lunch_start_time),
+      lunch_end_time: String(src.lunch_end_time || DEFAULT_POLICY.lunch_end_time),
+    };
+  }
+
   getCachedPolicy() {
-    return { ...DEFAULT_POLICY, ...(this.state.cached_policy || {}) };
+    return this._normalizePolicy(this.state.cached_policy);
   }
 
   setCachedPolicy(policy) {
-    this.state.cached_policy = { ...DEFAULT_POLICY, ...(policy || {}) };
+    this.state.cached_policy = this._normalizePolicy(policy);
     this._persist();
     return this.state.cached_policy;
   }
@@ -115,7 +135,7 @@ class LocalEmployeeStore {
     for (const sess of this.state.sessions) {
       if (sess.employee_id === employeeId && !sess.logout_at) {
         sess.logout_at = sess.last_seen_at || nowIsoSeconds();
-        sess.logout_reason = 'recovered_power_loss';
+        sess.logout_reason = 'system_close';
         sess.sync_status = 'pending';
         this.enqueue('session', sess);
         recovered += 1;
@@ -174,7 +194,13 @@ class LocalEmployeeStore {
     return record;
   }
 
-  getWorkRecord(employeeId, workDate) {
+  getWorkRecord(employeeId, workDate, recordId = null) {
+    if (recordId) {
+      return (
+        this.state.work_records.find((r) => r.employee_id === employeeId && r.record_id === recordId) ||
+        null
+      );
+    }
     return (
       this.state.work_records.find((r) => r.employee_id === employeeId && r.work_date === workDate) ||
       null
@@ -183,7 +209,7 @@ class LocalEmployeeStore {
 
   upsertWorkRecord(rec, { enqueueSync = true } = {}) {
     const idx = this.state.work_records.findIndex(
-      (r) => r.employee_id === rec.employee_id && r.work_date === rec.work_date
+      (r) => r.employee_id === rec.employee_id && r.record_id === rec.record_id
     );
     const record = { ...rec, updated_at: rec.updated_at || nowIsoSeconds() };
     if (idx >= 0) {
@@ -236,8 +262,8 @@ class LocalEmployeeStore {
 
   flushBatchSyncAck(syncedSessions, syncedActivity, syncedRecords) {
     const sessIds = new Set(syncedSessions.map((s) => s.session_id));
-    const actDates = new Set(syncedActivity.map((a) => a.work_date));
-    const recDates = new Set(syncedRecords.map((r) => r.work_date));
+    const actDates = new Set(syncedActivity.map((a) => `${a.employee_id}|${a.work_date}`));
+    const recIds = new Set(syncedRecords.map((r) => r.record_id));
 
     for (const s of this.state.sessions) {
       if (sessIds.has(s.session_id)) {
@@ -247,8 +273,8 @@ class LocalEmployeeStore {
 
     this.state.sync_queue = this.state.sync_queue.filter((q) => {
       if (q.entity_type === 'session' && sessIds.has(q.key)) return false;
-      if (q.entity_type === 'activity_daily' && actDates.has(q.key)) return false;
-      if (q.entity_type === 'work_record' && recDates.has(q.payload?.work_date)) return false;
+      if (q.entity_type === 'activity_daily' && (actDates.has(`${q.payload?.employee_id}|${q.key}`) || actDates.has(q.key))) return false;
+      if (q.entity_type === 'work_record' && (recIds.has(q.key) || recIds.has(q.payload?.record_id))) return false;
       return true;
     });
     this._persist();

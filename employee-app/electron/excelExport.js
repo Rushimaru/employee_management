@@ -58,11 +58,9 @@ async function exportUserExcel({ username, sessions, workRecords, screenshots, e
     'Office In',
     'Desktop Start',
     'System Exit',
-    'Lunch Hours',
+    'Lunch Time',
     'Work Hours',
     'Status',
-    'Quality',
-    'Productivity',
     'Task / Progress',
     'Remarks',
     'Updated By',
@@ -70,31 +68,16 @@ async function exportUserExcel({ username, sessions, workRecords, screenshots, e
   for (const r of workRecords || []) {
     wsWork.addRow([
       r.work_date || '',
-      r.project || '',
+      r.project || (Array.isArray(r.projects) ? r.projects.join(', ') : ''),
       r.office_in || '',
       r.desktop_in || '',
       r.system_out || '',
-      r.break_hours ?? 0.5,
+      r.lunch_time || '1:30 PM to 2:30 PM',
       r.work_hours ?? '',
       r.status || '',
-      r.quality || '',
-      r.productivity || '',
       r.task || '',
       r.remarks || '',
       r.updated_by || 'employee',
-    ]);
-  }
-
-  const wsShots = wb.addWorksheet('Screenshots');
-  wsShots.addRow(['Date', 'Captured At', 'Project / Client', 'Source', 'Screenshot Path', 'Note']);
-  for (const sh of screenshots || []) {
-    wsShots.addRow([
-      sh.work_date || '',
-      sh.captured_at || '',
-      sh.project || '',
-      sh.source || 'auto',
-      sh.rel_path || sh.local_path || '',
-      sh.note || '',
     ]);
   }
 

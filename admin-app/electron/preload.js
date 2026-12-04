@@ -23,6 +23,8 @@ contextBridge.exposeInMainWorld('tripolyAdmin', {
   chooseExcelDir: () => ipcRenderer.invoke('admin:choose-excel-dir'),
   openExcelDir: () => ipcRenderer.invoke('admin:open-excel-dir'),
   generateAllExcel: () => ipcRenderer.invoke('admin:generate-excel'),
+  generateEmployeeExcel: (employeeId, employeeName) =>
+    ipcRenderer.invoke('admin:generate-employee-excel', { employeeId, employeeName }),
   openPath: (target) => ipcRenderer.invoke('admin:open-path', target),
   printReportHtml: (htmlContent) => ipcRenderer.invoke('admin:print-report', htmlContent),
   openExternal: (url) => ipcRenderer.invoke('admin:open-external', url),

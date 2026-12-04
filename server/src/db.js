@@ -1,13 +1,34 @@
+import dns from 'node:dns';
 import { MongoClient } from 'mongodb';
 
 export class MongoDatabase {
   constructor(mongoUri, dbName) {
+    this.mongoUri = mongoUri;
     this.client = new MongoClient(mongoUri, { serverSelectionTimeoutMS: 5000 });
     this.dbName = dbName;
   }
 
   async connect() {
-    await this.client.connect();
+    try {
+      await this.client.connect();
+    } catch (err) {
+      const msg = String(err?.message || '');
+      const isSrvDnsErr =
+        this.mongoUri.startsWith('mongodb+srv://') &&
+        (err?.syscall === 'querySrv' || msg.includes('querySrv'));
+      if (!isSrvDnsErr) {
+        throw err;
+      }
+      // On Windows/ISP networks where default DNS refuses SRV lookups, fall back to public resolvers.
+      try {
+        await this.client.close();
+      } catch {
+        // Ignore close error on failed initial connect
+      }
+      dns.setServers(['8.8.8.8', '1.1.1.1']);
+      this.client = new MongoClient(this.mongoUri, { serverSelectionTimeoutMS: 7000 });
+      await this.client.connect();
+    }
     this.db = this.client.db(this.dbName);
     this.employees = this.db.collection('employees');
     this.settings = this.db.collection('settings');
@@ -17,6 +38,13 @@ export class MongoDatabase {
     this.workRecords = this.db.collection('work_records');
     this.workScreenshots = this.db.collection('work_screenshots');
 
+    // Migrate away from legacy unique (employee_id, work_date) index so multiple projects per day are allowed.
+    try {
+      await this.workRecords.dropIndex('employee_id_1_work_date_1');
+    } catch {
+      // Index may not exist or already non-unique
+    }
+
     await Promise.all([
       this.employees.createIndex({ employee_id: 1 }, { unique: true }),
       this.employees.createIndex({ pc_id: 1 }, { unique: true }),
@@ -24,7 +52,7 @@ export class MongoDatabase {
       this.sessions.createIndex({ employee_id: 1, work_date: 1 }),
       this.activityDaily.createIndex({ employee_id: 1, work_date: 1 }, { unique: true }),
       this.workRecords.createIndex({ record_id: 1 }, { unique: true }),
-      this.workRecords.createIndex({ employee_id: 1, work_date: 1 }, { unique: true }),
+      this.workRecords.createIndex({ employee_id: 1, work_date: 1 }),
       this.workScreenshots.createIndex({ screenshot_id: 1 }, { unique: true }),
       this.workScreenshots.createIndex({ employee_id: 1, work_date: 1 }),
     ]);
@@ -116,6 +144,11 @@ export class InMemoryCollection {
     }
     if (update.$set) {
       Object.assign(target, structuredClone(update.$set));
+    }
+    if (update.$unset) {
+      for (const k of Object.keys(update.$unset)) {
+        delete target[k];
+      }
     }
     return { matchedCount: 1, modifiedCount: 1 };
   }

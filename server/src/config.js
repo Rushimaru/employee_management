@@ -9,9 +9,12 @@ const __dirname = path.dirname(__filename);
 
 export const DEFAULT_POLICY = {
   idle_threshold_seconds: 60,
-  screenshot_interval_minutes: 10,
+  screenshot_interval_seconds: 600,
   pause_screenshots_when_idle: true,
+  shift_start_time: '09:30',
   shift_cutoff_time: '19:00',
+  lunch_start_time: '13:30',
+  lunch_end_time: '14:30',
 };
 
 function loadDotenvCandidates() {

@@ -118,13 +118,27 @@ describe('TRIPOLY Express API end-to-end', () => {
         Authorization: `Bearer ${adminToken}`,
       },
       body: JSON.stringify({
-        idle_threshold_seconds: 45,
-        screenshot_interval_minutes: 5,
+        idle_threshold_seconds: 15,
+        screenshot_interval_seconds: 30,
         pause_screenshots_when_idle: true,
+        shift_start_time: '09:30',
         shift_cutoff_time: '19:30',
+        lunch_start_time: '13:30',
+        lunch_end_time: '14:30',
       }),
     });
     assert.equal(polRes.status, 200);
+    const polData = await polRes.json();
+    assert.equal(polData.screenshot_interval_seconds, 30);
+    assert.equal(polData.shift_start_time, '09:30');
+    assert.equal(polData.lunch_start_time, '13:30');
+
+    const polGet = await fetch(`${baseUrl}/api/admin/policy`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    }).then((r) => r.json());
+    assert.equal(polGet.screenshot_interval_seconds, 30);
+    assert.equal(polGet.idle_threshold_seconds, 15);
+    assert.equal(polGet.shift_start_time, '09:30');
 
     const syncRes = await fetch(`${baseUrl}/api/employee/sync`, {
       method: 'POST',
@@ -157,13 +171,28 @@ describe('TRIPOLY Express API end-to-end', () => {
         ],
         work_records: [
           {
+            record_id: 'rec-1',
             work_date: '2026-12-02',
-            project: 'Villa Render',
+            projects: ['Villa Render', 'Clubhouse Interior'],
+            project: 'Villa Render, Clubhouse Interior',
             office_in: '09:00 AM',
             desktop_in: '09:05 AM',
             system_out: '06:00 PM',
+            lunch_time: '1:30 PM to 2:30 PM',
             status: 'Completed',
             task: 'Final exterior lighting',
+          },
+          {
+            record_id: 'rec-2',
+            work_date: '2026-12-02',
+            projects: ['Tower Walkthrough'],
+            project: 'Tower Walkthrough',
+            office_in: '02:30 PM',
+            desktop_in: '02:35 PM',
+            system_out: '06:00 PM',
+            lunch_time: '1:30 PM to 2:30 PM',
+            status: 'In Progress',
+            task: 'Camera path pass',
           },
         ],
       }),
@@ -171,7 +200,10 @@ describe('TRIPOLY Express API end-to-end', () => {
     assert.equal(syncRes.status, 200);
     const syncData = await syncRes.json();
     assert.equal(syncData.ok, true);
-    assert.equal(syncData.policy.idle_threshold_seconds, 45);
+    assert.equal(syncData.policy.idle_threshold_seconds, 15);
+    assert.equal(syncData.policy.screenshot_interval_seconds, 30);
+    assert.equal(syncData.policy.shift_start_time, '09:30');
+    assert.equal(syncData.synced_records, 2);
 
     // Screenshot upload
     const form = new FormData();
@@ -205,7 +237,7 @@ describe('TRIPOLY Express API end-to-end', () => {
     }).then((r) => r.json());
     assert.equal(bundle.employees.length, 1);
     assert.equal(bundle.sessions.length, 1);
-    assert.equal(bundle.work_records.length, 1);
+    assert.equal(bundle.work_records.length, 2);
     assert.equal(bundle.screenshots.length, 1);
   });
 });
