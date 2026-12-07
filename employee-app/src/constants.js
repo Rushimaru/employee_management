@@ -75,3 +75,59 @@ export function sanitizeUsername(username) {
     .replace(/^[._]+|[._]+$/g, '');
   return cleaned || 'unknown_user';
 }
+
+export function formatDateDmy(val) {
+  const s = String(val || '').trim();
+  if (!s) return '-';
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (m) return `${m[3]}/${m[2]}/${m[1]}`;
+  return s;
+}
+
+export function formatDateTimeDmy(val) {
+  const s = String(val || '').trim();
+  if (!s) return '-';
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?/);
+  if (m) {
+    let h = Number(m[4]);
+    const ampm = h >= 12 ? 'PM' : 'AM';
+    h = h % 12 || 12;
+    const sec = m[6] ? `:${m[6]}` : '';
+    return `${m[3]}/${m[2]}/${m[1]} ${String(h).padStart(2, '0')}:${m[5]}${sec} ${ampm}`;
+  }
+  return formatDateDmy(s);
+}
+
+export function nowIsoSeconds() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+export function combineDateAnd12hToIso(dateIso, time12, ampm) {
+  const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(String(dateIso || '').trim())
+    ? String(dateIso).trim()
+    : todayIso();
+  const m = String(time12 || '').trim().match(/^(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$/i);
+  if (!m) return '';
+  let h = Number(m[1]);
+  const min = Number(m[2]);
+  const ap = (m[3] || ampm || 'AM').toUpperCase();
+  if (h < 1 || h > 12 || min < 0 || min > 59) return '';
+  if (ap === 'PM' && h < 12) h += 12;
+  if (ap === 'AM' && h === 12) h = 0;
+  return `${cleanDate}T${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}:00`;
+}
+
+export function splitIsoTo12h(isoStr) {
+  const m = String(isoStr || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/);
+  if (!m) return { date: '', time: '', ampm: 'AM' };
+  let h = Number(m[4]);
+  const ampm = h >= 12 ? 'PM' : 'AM';
+  h = h % 12 || 12;
+  return {
+    date: `${m[1]}-${m[2]}-${m[3]}`,
+    time: `${String(h).padStart(2, '0')}:${m[5]}`,
+    ampm,
+  };
+}

@@ -125,6 +125,8 @@ export class TripolyService {
       shift_cutoff_time: String(src.shift_cutoff_time || base.shift_cutoff_time || '19:00').slice(0, 10),
       lunch_start_time: String(src.lunch_start_time || base.lunch_start_time || '13:30').slice(0, 10),
       lunch_end_time: String(src.lunch_end_time || base.lunch_end_time || '14:30').slice(0, 10),
+      allow_render_mode: Boolean(src.allow_render_mode ?? base.allow_render_mode ?? true),
+      render_cpu_threshold: Math.min(98, Math.max(0, Number.parseInt(src.render_cpu_threshold ?? base.render_cpu_threshold ?? 60, 10) || 0)),
     };
   }
 
@@ -402,6 +404,7 @@ export class TripolyService {
         work_date: act.work_date,
         active_seconds: Number(act.active_seconds || 0),
         idle_seconds: Number(act.idle_seconds || 0),
+        render_seconds: Number(act.render_seconds || 0),
         updated_at: act.updated_at || nowIsoSeconds(),
       };
       await this.db.activityDaily.updateOne(
@@ -414,9 +417,17 @@ export class TripolyService {
     const workRecords = Array.isArray(payload.work_records) ? payload.work_records : [];
     for (const rec of workRecords) {
       const recordId = rec.record_id || crypto.randomUUID();
+      const existing = await this.db.workRecords.findOne({ record_id: recordId }, { projection: { _id: 0 } });
       const projectsList = Array.isArray(rec.projects)
         ? rec.projects.map((p) => String(p).trim()).filter(Boolean)
         : [];
+      const startedAt = rec.started_at || existing?.started_at || rec.updated_at || nowIsoSeconds();
+      const completedAt =
+        rec.completed_at !== undefined
+          ? rec.completed_at
+          : rec.status === 'Completed'
+          ? existing?.completed_at || rec.updated_at || nowIsoSeconds()
+          : '';
       const doc = {
         ...rec,
         record_id: recordId,
@@ -424,6 +435,8 @@ export class TripolyService {
         employee_name: empName,
         projects: projectsList,
         project: rec.project || projectsList.join(', '),
+        started_at: startedAt,
+        completed_at: completedAt,
         lunch_time: rec.lunch_time || '1:30 PM to 2:30 PM',
         break_hours: Number(rec.break_hours ?? 1) || 1,
         updated_at: rec.updated_at || nowIsoSeconds(),
@@ -493,9 +506,17 @@ export class TripolyService {
       throw new HttpError(404, 'Employee not found.');
     }
     const recordId = rec.record_id || crypto.randomUUID();
+    const existing = await this.db.workRecords.findOne({ record_id: recordId }, { projection: { _id: 0 } });
     const projectsList = Array.isArray(rec.projects)
       ? rec.projects.map((p) => String(p).trim()).filter(Boolean)
       : [];
+    const startedAt = rec.started_at || existing?.started_at || nowIsoSeconds();
+    const completedAt =
+      rec.completed_at !== undefined
+        ? rec.completed_at
+        : rec.status === 'Completed'
+        ? existing?.completed_at || nowIsoSeconds()
+        : '';
     const doc = {
       record_id: recordId,
       employee_id: employeeId,
@@ -503,6 +524,8 @@ export class TripolyService {
       work_date: rec.work_date,
       projects: projectsList,
       project: rec.project || projectsList.join(', '),
+      started_at: startedAt,
+      completed_at: completedAt,
       office_in: rec.office_in || '',
       desktop_in: rec.desktop_in || '',
       system_out: rec.system_out || '',

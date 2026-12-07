@@ -187,6 +187,8 @@ describe('TRIPOLY Express API end-to-end', () => {
             work_date: '2026-12-02',
             projects: ['Tower Walkthrough'],
             project: 'Tower Walkthrough',
+            started_at: '2026-12-02T14:30:00',
+            completed_at: '',
             office_in: '02:30 PM',
             desktop_in: '02:35 PM',
             system_out: '06:00 PM',
@@ -231,6 +233,29 @@ describe('TRIPOLY Express API end-to-end', () => {
     const imgBuf = Buffer.from(await imgRes.arrayBuffer());
     assert.equal(imgBuf.toString(), 'fake-jpeg-bytes');
 
+    // Re-sync rec-2 later as Completed without re-sending started_at -> original started_at must stay preserved
+    const completeSync = await fetch(`${baseUrl}/api/employee/sync`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${deviceToken}`,
+      },
+      body: JSON.stringify({
+        work_records: [
+          {
+            record_id: 'rec-2',
+            work_date: '2026-12-02',
+            projects: ['Tower Walkthrough'],
+            project: 'Tower Walkthrough',
+            completed_at: '2026-12-02T18:10:00',
+            status: 'Completed',
+            task: 'Camera path pass done',
+          },
+        ],
+      }),
+    }).then((r) => r.json());
+    assert.equal(completeSync.ok, true);
+
     // Export bundle
     const bundle = await fetch(`${baseUrl}/api/admin/export-bundle`, {
       headers: { Authorization: `Bearer ${adminToken}` },
@@ -238,6 +263,9 @@ describe('TRIPOLY Express API end-to-end', () => {
     assert.equal(bundle.employees.length, 1);
     assert.equal(bundle.sessions.length, 1);
     assert.equal(bundle.work_records.length, 2);
+    const updatedRec2 = bundle.work_records.find((r) => r.record_id === 'rec-2');
+    assert.equal(updatedRec2.started_at, '2026-12-02T14:30:00');
+    assert.equal(updatedRec2.completed_at, '2026-12-02T18:10:00');
     assert.equal(bundle.screenshots.length, 1);
   });
 });

@@ -47,6 +47,8 @@ const DEFAULT_POLICY = {
   shift_cutoff_time: '19:00',
   lunch_start_time: '13:30',
   lunch_end_time: '14:30',
+  allow_render_mode: true,
+  render_cpu_threshold: 60,
 };
 
 function sanitizeUsername(username) {

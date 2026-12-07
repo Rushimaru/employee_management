@@ -42,6 +42,7 @@
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
+      "include": "build/installer.nsh",
       "artifactName": "TRIPOLY_Employee_Setup_${version}.${ext}"
     },
     "portable": {

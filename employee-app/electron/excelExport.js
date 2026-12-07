@@ -3,6 +3,27 @@ const path = require('node:path');
 const ExcelJS = require('exceljs');
 const { sanitizeUsername } = require('./constants');
 
+function formatDateDmy(val) {
+  const s = String(val || '').trim();
+  if (!s) return '';
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : s;
+}
+
+function formatDateTimeDmy(val) {
+  const s = String(val || '').trim();
+  if (!s) return '';
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?/);
+  if (m) {
+    let h = Number(m[4]);
+    const ampm = h >= 12 ? 'PM' : 'AM';
+    h = h % 12 || 12;
+    const sec = m[6] ? `:${m[6]}` : '';
+    return `${m[3]}/${m[2]}/${m[1]} ${String(h).padStart(2, '0')}:${m[5]}${sec} ${ampm}`;
+  }
+  return formatDateDmy(s);
+}
+
 function styleSheet(ws) {
   ws.views = [{ state: 'frozen', ySplit: 1 }];
   const headerRow = ws.getRow(1);
@@ -39,12 +60,12 @@ async function exportUserExcel({ username, sessions, workRecords, screenshots, e
   ]);
   for (const s of sessions || []) {
     wsSess.addRow([
-      s.work_date || '',
+      formatDateDmy(s.work_date),
       s.employee_name || username,
       s.pc_id || '',
       s.ip || '',
-      s.login_at || '',
-      s.logout_at || 'Active / Open',
+      formatDateTimeDmy(s.login_at),
+      s.logout_at ? formatDateTimeDmy(s.logout_at) : 'Active / Open',
       s.logout_reason || '-',
       Number((Number(s.active_seconds || 0) / 3600).toFixed(2)),
       Number((Number(s.idle_seconds || 0) / 3600).toFixed(2)),
@@ -55,6 +76,8 @@ async function exportUserExcel({ username, sessions, workRecords, screenshots, e
   wsWork.addRow([
     'Date',
     'Project / Client',
+    'Project Start',
+    'Completed At',
     'Office In',
     'Desktop Start',
     'System Exit',
@@ -67,8 +90,10 @@ async function exportUserExcel({ username, sessions, workRecords, screenshots, e
   ]);
   for (const r of workRecords || []) {
     wsWork.addRow([
-      r.work_date || '',
+      formatDateDmy(r.work_date),
       r.project || (Array.isArray(r.projects) ? r.projects.join(', ') : ''),
+      r.started_at ? formatDateTimeDmy(r.started_at) : '',
+      r.completed_at ? formatDateTimeDmy(r.completed_at) : '',
       r.office_in || '',
       r.desktop_in || '',
       r.system_out || '',

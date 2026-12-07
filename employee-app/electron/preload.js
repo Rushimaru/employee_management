@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld('tripolyEmployee', {
   openFilePath: (filePath) => ipcRenderer.invoke('employee:open-path', filePath),
   exportMyExcel: () => ipcRenderer.invoke('employee:export-excel'),
   toggleAutoStart: (enabled) => ipcRenderer.invoke('employee:toggle-autostart', enabled),
+  toggleRenderMode: (enabled) => ipcRenderer.invoke('employee:toggle-render-mode', enabled),
   logoutAndQuit: () => ipcRenderer.invoke('employee:logout-quit'),
   onStateUpdate: (callback) => {
     const handler = (_event, data) => callback(data);

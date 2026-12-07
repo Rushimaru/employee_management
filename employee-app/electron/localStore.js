@@ -94,6 +94,8 @@ class LocalEmployeeStore {
       shift_cutoff_time: String(src.shift_cutoff_time || DEFAULT_POLICY.shift_cutoff_time),
       lunch_start_time: String(src.lunch_start_time || DEFAULT_POLICY.lunch_start_time),
       lunch_end_time: String(src.lunch_end_time || DEFAULT_POLICY.lunch_end_time),
+      allow_render_mode: Boolean(src.allow_render_mode ?? DEFAULT_POLICY.allow_render_mode),
+      render_cpu_threshold: Math.min(98, Math.max(0, Number(src.render_cpu_threshold ?? DEFAULT_POLICY.render_cpu_threshold))),
     };
   }
 
@@ -177,6 +179,7 @@ class LocalEmployeeStore {
       work_date: workDate,
       active_seconds: 0,
       idle_seconds: 0,
+      render_seconds: 0,
       updated_at: nowIsoSeconds(),
     };
   }

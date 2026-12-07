@@ -6,6 +6,11 @@ import {
   COMPANY_PHONE,
   DESIGNATIONS,
   REPORT_EMAILS,
+  combineDateAnd12hToIso,
+  formatDateDmy,
+  formatDateTimeDmy,
+  nowIsoSeconds,
+  splitIsoTo12h,
   todayIso,
   yesterdayIso,
 } from './constants';
@@ -147,6 +152,8 @@ function normalizePolicy(raw) {
     shift_cutoff_time: String(src.shift_cutoff_time || '19:00'),
     lunch_start_time: String(src.lunch_start_time || '13:30'),
     lunch_end_time: String(src.lunch_end_time || '14:30'),
+    allow_render_mode: Boolean(src.allow_render_mode ?? true),
+    render_cpu_threshold: Math.max(20, Math.min(95, Number.parseInt(src.render_cpu_threshold ?? 60, 10) || 60)),
   };
 }
 
@@ -229,6 +236,8 @@ export default function App() {
     shift_cutoff_time: '19:00',
     lunch_start_time: '13:30',
     lunch_end_time: '14:30',
+    allow_render_mode: true,
+    render_cpu_threshold: 60,
   });
 
   // Page 1: Approvals
@@ -419,7 +428,7 @@ export default function App() {
       if (r.employee_id !== selectedEmployee.employee_id) return false;
       if (recordStatusFilter !== 'all' && r.status !== recordStatusFilter) return false;
       if (!q) return true;
-      return `${r.work_date || ''} ${r.project || ''} ${r.task || ''} ${r.remarks || ''}`
+      return `${r.work_date || ''} ${formatDateDmy(r.work_date)} ${r.project || ''} ${r.task || ''} ${r.remarks || ''}`
         .toLowerCase()
         .includes(q);
     });
@@ -706,6 +715,8 @@ export default function App() {
     if (!emp) return showToast('Select an employee first', true);
     const r = initialRec || {};
     const parsedProjects = getProjectList(r);
+    const stSplit = splitIsoTo12h(r.started_at);
+    const endSplit = splitIsoTo12h(r.completed_at);
     setWorkModal({
       record_id: r.record_id || '',
       employee_id: emp.employee_id,
@@ -713,6 +724,10 @@ export default function App() {
       work_date: r.work_date || todayIso(),
       projects: parsedProjects,
       projectDraft: '',
+      project_start_time: stSplit.full || '',
+      project_end_time: endSplit.full || '',
+      preserved_started_at: r.started_at || '',
+      preserved_completed_at: r.completed_at || '',
       office_in: r.office_in || '',
       desktop_in: r.desktop_in || '',
       system_out: r.system_out || '',
@@ -762,7 +777,7 @@ export default function App() {
 
     const lines = [
       'TRIPOLY STUDIO — DAILY ATTENDANCE, IDLE & WORK REPORT',
-      `Date: ${repDate} | Scope: ${repEmpName}`,
+      `Date: ${formatDateDmy(repDate)} | Scope: ${repEmpName}`,
       '='.repeat(74),
     ];
     const targetEmps = emp ? [emp] : [...employees].sort((a, b) => String(a.name).localeCompare(String(b.name)));
@@ -775,12 +790,14 @@ export default function App() {
       lines.push(`EMPLOYEE: ${e.name} (${e.role || '-'}) | PC: ${e.pc_id}`);
       lines.push(`Sessions: ${eSess.length} | Active: ${actH}h | Idle: ${idleH}h | Screenshots: ${eShots.length}`);
       for (const s of eSess) {
-        lines.push(`  - Login: ${s.login_at} | Logout: ${s.logout_at || 'Active'} (${s.logout_reason || '-'})`);
+        lines.push(`  - Login: ${formatDateTimeDmy(s.login_at)} | System Close: ${s.logout_at ? formatDateTimeDmy(s.logout_at) : 'Active'} (${formatSessionReason(s.logout_reason)})`);
       }
       for (const r of eRecs) {
         const projStr = getProjectList(r).join(', ') || '-';
         lines.push(
-          `  Work [${projStr}]: Status=${r.status} | Hours=${r.work_hours ?? '-'} | Lunch=${r.lunch_time || '1:30 PM to 2:30 PM'}`
+          `  Work [${projStr}]: Start=${r.started_at ? formatDateTimeDmy(r.started_at) : '-'} | Completed=${
+            r.completed_at ? formatDateTimeDmy(r.completed_at) : '-'
+          } | Status=${r.status} | Hours=${r.work_hours ?? '-'}`
         );
         lines.push(`  Task: ${r.task || '-'}`);
       }
@@ -1033,7 +1050,7 @@ export default function App() {
                             {String(e.approval_status || '').toUpperCase()}
                           </span>
                         </td>
-                        <td>{e.last_seen_at || '-'}</td>
+                        <td>{e.last_seen_at ? formatDateTimeDmy(e.last_seen_at) : '-'}</td>
                         <td onClick={(ev) => ev.stopPropagation()}>
                           <div className="action-row">
                             {e.approval_status !== 'approved' && (
@@ -1321,6 +1338,8 @@ export default function App() {
                                 <tr>
                                   <th>Date</th>
                                   <th>Project(s)</th>
+                                  <th>Project Start</th>
+                                  <th>Completed At</th>
                                   <th>Office In</th>
                                   <th>Desktop Start</th>
                                   <th>System Exit</th>
@@ -1339,7 +1358,7 @@ export default function App() {
                                       key={r.record_id || `${r.employee_id}_${r.work_date}`}
                                       onDoubleClick={() => openWorkModal(r.employee_id, r)}
                                     >
-                                      <td style={{ whiteSpace: 'nowrap' }}>{r.work_date}</td>
+                                      <td style={{ whiteSpace: 'nowrap' }}>{formatDateDmy(r.work_date)}</td>
                                       <td>
                                         {projList.length > 0 ? (
                                           <div className="project-chips">
@@ -1352,6 +1371,12 @@ export default function App() {
                                         ) : (
                                           '-'
                                         )}
+                                      </td>
+                                      <td style={{ whiteSpace: 'nowrap' }}>
+                                        {r.started_at ? formatDateTimeDmy(r.started_at) : '-'}
+                                      </td>
+                                      <td style={{ whiteSpace: 'nowrap' }}>
+                                        {r.completed_at ? formatDateTimeDmy(r.completed_at) : '-'}
                                       </td>
                                       <td>{r.office_in || '-'}</td>
                                       <td>{r.desktop_in || '-'}</td>
@@ -1389,7 +1414,7 @@ export default function App() {
                                 })}
                                 {selectedEmpRecords.length === 0 && (
                                   <tr>
-                                    <td colSpan={10} style={{ textAlign: 'center', padding: 28, color: 'var(--muted)' }}>
+                                    <td colSpan={12} style={{ textAlign: 'center', padding: 28, color: 'var(--muted)' }}>
                                       No work records logged for {selectedEmployee.name}. Click &ldquo;+ Work Entry&rdquo; to add one.
                                     </td>
                                   </tr>
@@ -1455,16 +1480,25 @@ export default function App() {
                                   const pct = Math.round((act / tot) * 100);
                                   return (
                                     <tr key={s.session_id}>
-                                      <td>{s.work_date}</td>
+                                      <td>{formatDateDmy(s.work_date)}</td>
                                       <td>
                                         <code>{s.pc_id}</code>
                                       </td>
-                                      <td>{s.login_at}</td>
-                                      <td>{s.logout_at || <span className="pill pill-ok">Running</span>}</td>
+                                      <td>{formatDateTimeDmy(s.login_at)}</td>
+                                      <td>{s.logout_at ? formatDateTimeDmy(s.logout_at) : <span className="pill pill-ok">Running</span>}</td>
                                       <td>
                                         <span className="pill pill-muted">{formatSessionReason(s.logout_reason)}</span>
                                       </td>
-                                      <td>{fmtDuration(act)}</td>
+                                      <td>
+                                        {fmtDuration(act)}
+                                        {Number(s.render_seconds || 0) > 0 && (
+                                          <div>
+                                            <span className="pill pill-info" style={{ marginTop: 4 }}>
+                                              Render: {fmtDuration(s.render_seconds)}
+                                            </span>
+                                          </div>
+                                        )}
+                                      </td>
                                       <td>{fmtDuration(idle)}</td>
                                       <td>
                                         <div className="ratio-wrap">
@@ -1543,7 +1577,7 @@ export default function App() {
                                     <span className="shot-card-time">{timeLabel}</span>
                                   </div>
                                   <div className="shot-card-body">
-                                    <div className="shot-card-name">{sh.work_date}</div>
+                                    <div className="shot-card-name">{formatDateDmy(sh.work_date)}</div>
                                     <div className="shot-card-meta">
                                       {sh.project || fileName}
                                     </div>
@@ -1755,11 +1789,56 @@ export default function App() {
                     />
                   </label>
                 </div>
+
+                <div className="field">
+                  <label>Auto Render Check Threshold on Idle ({policy.render_cpu_threshold || 60}% CPU/GPU)</label>
+                  <div className="range-row">
+                    <input
+                      type="range"
+                      min={20}
+                      max={95}
+                      step={5}
+                      value={Math.min(95, Math.max(20, Number(policy.render_cpu_threshold || 60)))}
+                      onChange={(e) =>
+                        setPolicy((p) => ({ ...p, render_cpu_threshold: Number(e.target.value) }))
+                      }
+                    />
+                    <input
+                      type="number"
+                      min={20}
+                      max={95}
+                      style={{ width: 90 }}
+                      value={policy.render_cpu_threshold}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setPolicy((p) => ({
+                          ...p,
+                          render_cpu_threshold: raw === '' ? '' : Number(raw),
+                        }));
+                      }}
+                    />
+                  </div>
+                </div>
+
+                <div className="field">
+                  <label>Manual Render Mode Toggle (For GPU Renders)</label>
+                  <label className="toggle-line">
+                    <span>Allow employees to turn on Render Mode (prevents Idle during GPU renders)</span>
+                    <input
+                      type="checkbox"
+                      style={{ width: 17, height: 17 }}
+                      checked={Boolean(policy.allow_render_mode)}
+                      onChange={(e) =>
+                        setPolicy((p) => ({ ...p, allow_render_mode: e.target.checked }))
+                      }
+                    />
+                  </label>
+                </div>
               </div>
 
               <div className="toolbar">
                 <div className="card-sub">
-                  During Lunch Break ({policy.lunch_start_time || '13:30'}–{policy.lunch_end_time || '14:30'}), system idle or close does not add Idle time.
+                  During Lunch Break ({policy.lunch_start_time || '13:30'}–{policy.lunch_end_time || '14:30'}), system idle or close does not add Idle time. When an employee goes Idle, the app auto-checks CPU &amp; NVIDIA GPU load: if &gt;= {policy.render_cpu_threshold || 60}% (or Render Mode is ON), it logs Render Time instead of Idle.
                   {employees.some((e) => Boolean(e.policy_override)) && (
                     <span style={{ color: 'var(--warning)', fontWeight: 700, marginLeft: 8 }}>
                       ({employees.filter((e) => Boolean(e.policy_override)).length} employee(s) using custom override)
@@ -1774,6 +1853,10 @@ export default function App() {
                       const idleSec = Math.max(5, Number.parseInt(policy.idle_threshold_seconds, 10) || 60);
                       const shotSecRaw = Number.parseInt(policy.screenshot_interval_seconds, 10);
                       const shotSec = Number.isNaN(shotSecRaw) ? 0 : Math.max(0, shotSecRaw);
+                      const renderCpu = Math.max(
+                        20,
+                        Math.min(95, Number.parseInt(policy.render_cpu_threshold, 10) || 60)
+                      );
                       const saved = await api.savePolicy({
                         idle_threshold_seconds: idleSec,
                         screenshot_interval_seconds: shotSec,
@@ -1783,6 +1866,8 @@ export default function App() {
                         shift_cutoff_time: String(policy.shift_cutoff_time || '19:00').trim(),
                         lunch_start_time: String(policy.lunch_start_time || '13:30').trim(),
                         lunch_end_time: String(policy.lunch_end_time || '14:30').trim(),
+                        allow_render_mode: Boolean(policy.allow_render_mode),
+                        render_cpu_threshold: renderCpu,
                       });
                       const normSaved = normalizePolicy(saved);
                       setPolicy(normSaved);
@@ -1793,7 +1878,7 @@ export default function App() {
                         );
                       } else {
                         showToast(
-                          `Policy saved: Shift ${normSaved.shift_start_time}–${normSaved.shift_cutoff_time} • ${normSaved.idle_threshold_seconds}s idle • ${normSaved.screenshot_interval_seconds}s screenshot`
+                          `Policy saved: Shift ${normSaved.shift_start_time}–${normSaved.shift_cutoff_time} • ${normSaved.idle_threshold_seconds}s idle • ${normSaved.screenshot_interval_seconds}s screenshot • Render CPU >= ${normSaved.render_cpu_threshold}%`
                         );
                       }
                     } catch (err) {
@@ -1874,13 +1959,22 @@ export default function App() {
                           <td>
                             <code>{s.pc_id}</code>
                           </td>
-                          <td>{s.work_date}</td>
-                          <td>{s.login_at}</td>
-                          <td>{s.logout_at || <span className="pill pill-ok">Running</span>}</td>
+                          <td>{formatDateDmy(s.work_date)}</td>
+                          <td>{formatDateTimeDmy(s.login_at)}</td>
+                          <td>{s.logout_at ? formatDateTimeDmy(s.logout_at) : <span className="pill pill-ok">Running</span>}</td>
                           <td>
                             <span className="pill pill-muted">{formatSessionReason(s.logout_reason)}</span>
                           </td>
-                          <td>{fmtDuration(act)}</td>
+                          <td>
+                            {fmtDuration(act)}
+                            {Number(s.render_seconds || 0) > 0 && (
+                              <div>
+                                <span className="pill pill-info" style={{ marginTop: 4 }}>
+                                  Render: {fmtDuration(s.render_seconds)}
+                                </span>
+                              </div>
+                            )}
+                          </td>
                           <td>{fmtDuration(idle)}</td>
                           <td>
                             <div className="ratio-wrap">
@@ -2008,7 +2102,7 @@ export default function App() {
                             <div className="shot-card-body">
                               <div className="shot-card-name">{sh.employee_name}</div>
                               <div className="shot-card-meta">
-                                {sh.work_date}
+                                {formatDateDmy(sh.work_date)}
                                 {sh.project ? ` • ${sh.project}` : ''}
                               </div>
                             </div>
@@ -2041,7 +2135,7 @@ export default function App() {
                               onClick={() => setSelectedShotId(sh.screenshot_id)}
                             >
                               <td style={{ fontWeight: 700 }}>{sh.employee_name}</td>
-                              <td>{sh.work_date}</td>
+                              <td>{formatDateDmy(sh.work_date)}</td>
                               <td>{String(sh.captured_at || '').slice(11, 19) || sh.captured_at}</td>
                               <td>
                                 <span className="pill pill-blue">{sh.source || 'auto'}</span>
@@ -2072,7 +2166,7 @@ export default function App() {
                       </div>
                       <div style={{ fontSize: 11.5, color: 'var(--muted)' }}>
                         {selectedShot
-                          ? `${selectedShot.work_date} • ${String(selectedShot.captured_at || '').slice(11, 19)}`
+                          ? `${formatDateDmy(selectedShot.work_date)} • ${formatDateTimeDmy(selectedShot.captured_at)}`
                           : 'Select a thumbnail to inspect'}
                       </div>
                     </div>
@@ -2271,7 +2365,7 @@ export default function App() {
                     className="btn btn-ghost btn-sm"
                     disabled={!repText}
                     onClick={() => {
-                      const subj = encodeURIComponent(`TRIPOLY Daily Report - ${repDate}`);
+                      const subj = encodeURIComponent(`TRIPOLY Daily Report - ${formatDateDmy(repDate)}`);
                       api.openExternal(`mailto:${REPORT_EMAILS.join(';')}?subject=${subj}&body=${encodeURIComponent(repText)}`);
                     }}
                   >
@@ -2321,7 +2415,7 @@ export default function App() {
               </button>
             )}
             <span style={{ fontWeight: 600 }}>
-              {selectedShot ? `${selectedShot.employee_name} — ${selectedShot.captured_at}` : 'Screenshot Preview'}
+              {selectedShot ? `${selectedShot.employee_name} — ${formatDateTimeDmy(selectedShot.captured_at)}` : 'Screenshot Preview'}
               {activeLightboxPool.length > 1 && selectedShotIndex >= 0
                 ? ` (${selectedShotIndex + 1} / ${activeLightboxPool.length})`
                 : ''}
@@ -2548,29 +2642,52 @@ export default function App() {
               </div>
 
               <div className="field">
+                <label>Project Start Time</label>
+                <TimePickerInput
+                  combinedMode
+                  value={workModal.project_start_time}
+                  onChange={(val) => setWorkModal((m) => ({ ...m, project_start_time: val }))}
+                  placeholder="Auto on Start"
+                />
+              </div>
+
+              <div className="field">
+                <label>Completed Time</label>
+                <TimePickerInput
+                  combinedMode
+                  value={workModal.project_end_time}
+                  onChange={(val) => setWorkModal((m) => ({ ...m, project_end_time: val }))}
+                  placeholder="Auto when Completed"
+                />
+              </div>
+
+              <div className="field">
                 <label>Office In</label>
                 <TimePickerInput
+                  combinedMode
                   value={workModal.office_in}
                   onChange={(val) => setWorkModal((m) => ({ ...m, office_in: val }))}
-                  placeholder="09:30 AM"
+                  placeholder="--:--"
                 />
               </div>
 
               <div className="field">
                 <label>Desktop Start</label>
                 <TimePickerInput
+                  combinedMode
                   value={workModal.desktop_in}
                   onChange={(val) => setWorkModal((m) => ({ ...m, desktop_in: val }))}
-                  placeholder="09:35 AM"
+                  placeholder="--:--"
                 />
               </div>
 
               <div className="field">
                 <label>System Exit</label>
                 <TimePickerInput
+                  combinedMode
                   value={workModal.system_out}
                   onChange={(val) => setWorkModal((m) => ({ ...m, system_out: val }))}
-                  placeholder="06:30 PM"
+                  placeholder="--:--"
                 />
               </div>
 
@@ -2633,11 +2750,38 @@ export default function App() {
                     if (draft && !finalProjects.some((p) => p.toLowerCase() === draft.toLowerCase())) {
                       finalProjects.push(draft);
                     }
+                    const startBase = workModal.preserved_started_at
+                      ? workModal.preserved_started_at.slice(0, 10)
+                      : workModal.work_date.trim();
+                    const manualStartIso = workModal.project_start_time?.trim()
+                      ? combineDateAnd12hToIso(startBase, workModal.project_start_time)
+                      : '';
+                    const startedAt =
+                      manualStartIso && manualStartIso.slice(0, 16) !== workModal.preserved_started_at.slice(0, 16)
+                        ? manualStartIso
+                        : workModal.preserved_started_at || manualStartIso || nowIsoSeconds();
+
+                    let completedAt = '';
+                    if (workModal.status === 'Completed') {
+                      const endBase = workModal.preserved_completed_at
+                        ? workModal.preserved_completed_at.slice(0, 10)
+                        : todayIso();
+                      const manualEndIso = workModal.project_end_time?.trim()
+                        ? combineDateAnd12hToIso(endBase, workModal.project_end_time)
+                        : '';
+                      completedAt =
+                        manualEndIso && manualEndIso.slice(0, 16) !== workModal.preserved_completed_at.slice(0, 16)
+                          ? manualEndIso
+                          : workModal.preserved_completed_at || manualEndIso || nowIsoSeconds();
+                    }
+
                     await api.upsertRecord(workModal.employee_id, {
                       record_id: workModal.record_id || undefined,
                       work_date: workModal.work_date.trim(),
                       projects: finalProjects,
                       project: finalProjects.join(', '),
+                      started_at: startedAt,
+                      completed_at: completedAt,
                       office_in: workModal.office_in.trim(),
                       desktop_in: workModal.desktop_in.trim(),
                       system_out: workModal.system_out.trim(),

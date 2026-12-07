@@ -30,15 +30,45 @@ function formatIso(year, monthIndex, day) {
   return `${year}-${String(monthIndex + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
 }
 
+function isoToDmy(iso) {
+  const m = String(iso || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return String(iso || '');
+  return `${m[3]}/${m[2]}/${m[1]}`;
+}
+
+function parseUserDateToIso(input) {
+  const raw = String(input || '').trim();
+  if (!raw) return '';
+  const dmy = raw.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+  if (dmy) {
+    const day = Number(dmy[1]);
+    const mon = Number(dmy[2]);
+    const yr = Number(dmy[3]);
+    const dt = new Date(yr, mon - 1, day);
+    if (dt.getFullYear() === yr && dt.getMonth() === mon - 1 && dt.getDate() === day) {
+      return `${yr}-${String(mon).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    }
+    return null;
+  }
+  const ymd = raw.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (ymd) return raw;
+  return null;
+}
+
 export function DatePickerInput({
   value,
   onChange,
-  placeholder = 'YYYY-MM-DD',
+  placeholder = 'DD/MM/YYYY',
   allowClear = false,
   width = 160,
 }) {
   const [open, setOpen] = useState(false);
+  const [draftText, setDraftText] = useState(() => isoToDmy(value));
   const rootRef = useRef(null);
+
+  useEffect(() => {
+    setDraftText(isoToDmy(value));
+  }, [value]);
 
   const initialDate = useMemo(() => {
     const m = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
@@ -109,8 +139,18 @@ export function DatePickerInput({
     <div className="picker-wrap" ref={rootRef} style={{ width }}>
       <div className="picker-input-box">
         <input
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
+          value={draftText}
+          onChange={(e) => {
+            const next = e.target.value;
+            setDraftText(next);
+            if (!next.trim()) {
+              onChange('');
+              return;
+            }
+            const parsed = parseUserDateToIso(next);
+            if (parsed) onChange(parsed);
+          }}
+          onBlur={() => setDraftText(isoToDmy(value))}
           placeholder={placeholder}
         />
         <button

@@ -1,5 +1,7 @@
+const { execFile } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const {
   app,
@@ -43,6 +45,84 @@ let currentSession = null;
 let dailyActivity = null;
 let currentTrackerState = 'Idle';
 let tickPersistCounter = 0;
+
+let manualRenderMode = false;
+let lastCpuSample = null;
+let cpuSamples = [];
+let lastCpuPct = 0;
+
+const NVIDIA_SMI_PATH = [
+  'C:\\Windows\\System32\\nvidia-smi.exe',
+  'C:\\Program Files\\NVIDIA Corporation\\NVSMI\\nvidia-smi.exe',
+].find((p) => fs.existsSync(p)) || '';
+let gpuSamples = [];
+let lastGpuPct = null;
+let lastGpuCheckMs = 0;
+let gpuCheckInFlight = false;
+
+function readCpuTimesAggregate() {
+  const cpus = os.cpus() || [];
+  let idle = 0;
+  let total = 0;
+  for (const c of cpus) {
+    const t = c.times || {};
+    const cpuTotal = (t.user || 0) + (t.nice || 0) + (t.sys || 0) + (t.idle || 0) + (t.irq || 0);
+    idle += t.idle || 0;
+    total += cpuTotal;
+  }
+  return { idle, total };
+}
+
+function sampleSystemCpuPct() {
+  const cur = readCpuTimesAggregate();
+  if (!lastCpuSample) {
+    lastCpuSample = cur;
+    return lastCpuPct;
+  }
+  const totalDelta = cur.total - lastCpuSample.total;
+  const idleDelta = cur.idle - lastCpuSample.idle;
+  lastCpuSample = cur;
+  if (totalDelta > 0) {
+    const pct = Math.max(0, Math.min(100, Math.round(((totalDelta - idleDelta) / totalDelta) * 100)));
+    cpuSamples.push(pct);
+    if (cpuSamples.length > 5) cpuSamples.shift();
+    lastCpuPct = Math.round(cpuSamples.reduce((a, b) => a + b, 0) / cpuSamples.length);
+  }
+  return lastCpuPct;
+}
+
+function sampleNvidiaGpuPctAsync() {
+  if (!NVIDIA_SMI_PATH || gpuCheckInFlight) return;
+  const nowMs = Date.now();
+  if (nowMs - lastGpuCheckMs < 4000) return;
+  lastGpuCheckMs = nowMs;
+  gpuCheckInFlight = true;
+  execFile(
+    NVIDIA_SMI_PATH,
+    ['--query-gpu=utilization.gpu', '--format=csv,noheader,nounits'],
+    { timeout: 1500, windowsHide: true },
+    (err, stdout) => {
+      gpuCheckInFlight = false;
+      if (err || !stdout) return;
+      const vals = String(stdout)
+        .split(/\r?\n/)
+        .map((line) => Number.parseFloat(line.trim()))
+        .filter((n) => Number.isFinite(n));
+      if (!vals.length) return;
+      const maxGpu = Math.max(0, Math.min(100, Math.round(Math.max(...vals))));
+      gpuSamples.push(maxGpu);
+      if (gpuSamples.length > 3) gpuSamples.shift();
+      lastGpuPct = Math.round(gpuSamples.reduce((a, b) => a + b, 0) / gpuSamples.length);
+    }
+  );
+}
+
+function isAutoRenderActive(policy) {
+  const threshold = Math.max(20, Math.min(95, Number(policy?.render_cpu_threshold || 60)));
+  const cpuRendering = lastCpuPct >= threshold;
+  const gpuRendering = lastGpuPct !== null && lastGpuPct >= threshold;
+  return cpuRendering || gpuRendering;
+}
 
 function parseTimeMinutes(hhmm) {
   const m = String(hhmm || '').trim().match(/^(\d{1,2}):(\d{2})$/);
@@ -157,6 +237,10 @@ function getSnapshot() {
     tracker_state: currentTrackerState,
     daily_active_seconds: dailyActivity?.active_seconds || 0,
     daily_idle_seconds: dailyActivity?.idle_seconds || 0,
+    daily_render_seconds: dailyActivity?.render_seconds || 0,
+    render_mode_active: Boolean(manualRenderMode && policy.allow_render_mode !== false),
+    cpu_percent: lastCpuPct,
+    gpu_percent: lastGpuPct,
     work_records: empId ? store.listWorkRecords(empId) : [],
     sessions: empId ? store.listSessions(empId) : [],
     auto_start_enabled: Boolean(app.getLoginItemSettings().openAtLogin),
@@ -178,7 +262,9 @@ function updateTrayTooltip() {
   }
   const actH = ((dailyActivity?.active_seconds || 0) / 3600).toFixed(2);
   const idleH = ((dailyActivity?.idle_seconds || 0) / 3600).toFixed(2);
-  tray.setToolTip(`TRIPOLY — ${profile.name} | ${currentTrackerState} | Active ${actH}h / Idle ${idleH}h`);
+  const gpuPart = lastGpuPct !== null ? ` GPU ${lastGpuPct}%` : '';
+  const cpuInfo = currentTrackerState === 'Rendering' ? ` (CPU ${lastCpuPct}%${gpuPart})` : '';
+  tray.setToolTip(`TRIPOLY — ${profile.name} | ${currentTrackerState}${cpuInfo} | Active ${actH}h / Idle ${idleH}h`);
 }
 
 function ensureSessionStarted() {
@@ -204,6 +290,7 @@ function ensureSessionStarted() {
     logout_reason: null,
     active_seconds: 0,
     idle_seconds: 0,
+    render_seconds: 0,
   };
   store.upsertSession(currentSession, { enqueueSync: true, persist: true });
 }
@@ -281,10 +368,20 @@ function startActivityTracker() {
       currentSession.logout_reason = 'day_rollover';
       store.upsertSession(currentSession, { enqueueSync: true, persist: true });
       currentSession = null;
+      manualRenderMode = false;
+      refreshTrayMenu();
       ensureSessionStarted();
     }
 
     const policy = store.getCachedPolicy();
+    sampleSystemCpuPct();
+    const allowManualRender = policy.allow_render_mode !== false;
+    if (!allowManualRender && manualRenderMode) {
+      manualRenderMode = false;
+      refreshTrayMenu();
+    }
+    const isManualRendering = allowManualRender && manualRenderMode;
+
     const threshold = Math.max(5, Number(policy.idle_threshold_seconds || 60));
     const idleSec = powerMonitor.getSystemIdleTime();
     const isIdle = idleSec >= threshold;
@@ -292,7 +389,22 @@ function startActivityTracker() {
     const now = nowIsoSeconds();
     currentSession.last_seen_at = now;
 
-    if (isIdle && inLunch) {
+    if (!isIdle && !isManualRendering) {
+      gpuSamples = [];
+      lastGpuPct = null;
+    }
+    if (idleSec >= Math.max(5, threshold - 8)) {
+      sampleNvidiaGpuPctAsync();
+    }
+
+    if (isManualRendering || (isIdle && isAutoRenderActive(policy))) {
+      // Manual Render Mode, or employee went idle while CPU/GPU render is active
+      currentTrackerState = 'Rendering';
+      currentSession.active_seconds += 1;
+      currentSession.render_seconds = (currentSession.render_seconds || 0) + 1;
+      dailyActivity.active_seconds += 1;
+      dailyActivity.render_seconds = (dailyActivity.render_seconds || 0) + 1;
+    } else if (isIdle && inLunch) {
       currentTrackerState = 'Lunch Break';
     } else if (isIdle) {
       currentTrackerState = 'Idle';
@@ -428,6 +540,14 @@ function startPendingPolling() {
 }
 
 async function closeSessionAndFlush(reason) {
+  manualRenderMode = false;
+  lastCpuSample = null;
+  cpuSamples = [];
+  lastCpuPct = 0;
+  gpuSamples = [];
+  lastGpuPct = null;
+  lastGpuCheckMs = 0;
+  refreshTrayMenu();
   if (activityTimer) {
     clearInterval(activityTimer);
     activityTimer = null;
@@ -490,24 +610,39 @@ function createWindow() {
   });
 }
 
-function createTray() {
-  const iconFile = fs.existsSync(getAssetPath('tripoly_tray.ico'))
-    ? getAssetPath('tripoly_tray.ico')
-    : getAssetPath('tripoly_logo_40_v2.png');
-  const icon = nativeImage.createFromPath(iconFile);
-  tray = new Tray(icon);
+function openTrayTab(tab) {
+  if (mainWindow) {
+    if (!mainWindow.isVisible()) mainWindow.show();
+    mainWindow.focus();
+    if (tab) mainWindow.webContents.send('employee:navigate-tab', tab);
+  }
+}
 
-  const openTab = (tab) => {
-    if (mainWindow) {
-      if (!mainWindow.isVisible()) mainWindow.show();
-      mainWindow.focus();
-      if (tab) mainWindow.webContents.send('employee:navigate-tab', tab);
-    }
-  };
-
-  const contextMenu = Menu.buildFromTemplate([
-    { label: 'Open Workboard', click: () => openTab('workboard') },
-    { label: 'Sessions & Logs', click: () => openTab('sessions') },
+function refreshTrayMenu() {
+  if (!tray) return;
+  const policy = store ? store.getCachedPolicy() : null;
+  const allowRender = policy ? policy.allow_render_mode !== false : true;
+  const template = [
+    { label: 'Open Workboard', click: () => openTrayTab('workboard') },
+    { label: 'Sessions & Logs', click: () => openTrayTab('sessions') },
+  ];
+  if (allowRender) {
+    template.push({ type: 'separator' });
+    template.push({
+      label: 'Render Mode (Prevent Idle)',
+      type: 'checkbox',
+      checked: manualRenderMode,
+      click: (item) => {
+        manualRenderMode = Boolean(item.checked);
+        if (manualRenderMode) {
+          currentTrackerState = 'Rendering';
+        }
+        updateTrayTooltip();
+        broadcastState();
+      },
+    });
+  }
+  template.push(
     { type: 'separator' },
     { label: 'Sync Now', click: () => runSyncCycle().catch(() => {}) },
     { type: 'separator' },
@@ -518,10 +653,19 @@ function createTray() {
         await closeSessionAndFlush('manual_logout');
         app.quit();
       },
-    },
-  ]);
-  tray.setContextMenu(contextMenu);
-  tray.on('double-click', () => openTab('workboard'));
+    }
+  );
+  tray.setContextMenu(Menu.buildFromTemplate(template));
+}
+
+function createTray() {
+  const iconFile = fs.existsSync(getAssetPath('tripoly_tray.ico'))
+    ? getAssetPath('tripoly_tray.ico')
+    : getAssetPath('tripoly_logo_40_v2.png');
+  const icon = nativeImage.createFromPath(iconFile);
+  tray = new Tray(icon);
+  refreshTrayMenu();
+  tray.on('double-click', () => openTrayTab('workboard'));
   updateTrayTooltip();
 }
 
@@ -681,6 +825,18 @@ function registerIpcHandlers() {
   ipcMain.handle('employee:toggle-autostart', (_e, enabled) => {
     app.setLoginItemSettings({ openAtLogin: Boolean(enabled) });
     store.saveSettings({ auto_start: Boolean(enabled) });
+    return getSnapshot();
+  });
+
+  ipcMain.handle('employee:toggle-render-mode', (_e, enabled) => {
+    const policy = store.getCachedPolicy();
+    manualRenderMode = policy.allow_render_mode === false ? false : Boolean(enabled);
+    if (manualRenderMode) {
+      currentTrackerState = 'Rendering';
+    }
+    refreshTrayMenu();
+    updateTrayTooltip();
+    broadcastState();
     return getSnapshot();
   });
 
