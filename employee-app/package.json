@@ -2,7 +2,7 @@
   "name": "tripoly-employee",
   "version": "2.0.0",
   "description": "TRIPOLY Studio Employee Workstation Desktop App (Electron + React)",
-  "author": "TRIPOLY Studio",
+  "author": "Tripoly Studio Pvt Ltd",
   "main": "electron/main.js",
   "scripts": {
     "dev:renderer": "vite",
