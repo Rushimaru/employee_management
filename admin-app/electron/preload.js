@@ -13,6 +13,8 @@ contextBridge.exposeInMainWorld('tripolyAdmin', {
   rejectEmployee: (employeeId, mode) => ipcRenderer.invoke('admin:reject', { employeeId, mode }),
   updateEmployee: (employeeId, payload) => ipcRenderer.invoke('admin:update-employee', { employeeId, payload }),
   upsertRecord: (employeeId, payload) => ipcRenderer.invoke('admin:upsert-record', { employeeId, payload }),
+  approveRecordDelete: (recordId) => ipcRenderer.invoke('admin:approve-record-delete', recordId),
+  rejectRecordDelete: (recordId) => ipcRenderer.invoke('admin:reject-record-delete', recordId),
   savePolicy: (policy) => ipcRenderer.invoke('admin:save-policy', policy),
   listSessions: (filters) => ipcRenderer.invoke('admin:list-sessions', filters),
   listScreenshots: (filters) => ipcRenderer.invoke('admin:list-screenshots', filters),

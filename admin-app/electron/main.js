@@ -214,6 +214,20 @@ function registerIpcHandlers() {
     })
   );
 
+  ipcMain.handle('admin:approve-record-delete', (_e, recordId) =>
+    apiJson(`/api/admin/records/${encodeURIComponent(recordId)}/approve-delete`, {
+      method: 'POST',
+      body: {},
+    })
+  );
+
+  ipcMain.handle('admin:reject-record-delete', (_e, recordId) =>
+    apiJson(`/api/admin/records/${encodeURIComponent(recordId)}/reject-delete`, {
+      method: 'POST',
+      body: {},
+    })
+  );
+
   ipcMain.handle('admin:save-policy', (_e, policy) =>
     apiJson('/api/admin/policy', {
       method: 'PUT',

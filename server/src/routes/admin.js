@@ -141,6 +141,22 @@ export function createAdminRouter(service) {
     })
   );
 
+  router.post(
+    '/records/:recordId/approve-delete',
+    requireAdmin,
+    asyncHandler(async (req, res) => {
+      res.json(await service.approveWorkRecordDelete(req.params.recordId));
+    })
+  );
+
+  router.post(
+    '/records/:recordId/reject-delete',
+    requireAdmin,
+    asyncHandler(async (req, res) => {
+      res.json(await service.rejectWorkRecordDelete(req.params.recordId));
+    })
+  );
+
   router.get(
     '/screenshots',
     requireAdmin,

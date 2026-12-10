@@ -459,12 +459,26 @@ async function runSyncCycle({ timeoutMs = 10000 } = {}) {
         store.setCachedPolicy(resp.policy);
       }
       store.flushBatchSyncAck(batch.sessions, batch.activity_daily, batch.work_records);
+      store.reconcileServerWorkRecords({
+        employeeId: profile.employee_id,
+        deletedRecordIds: resp.deleted_record_ids || [],
+        serverStates: resp.work_record_delete_states || [],
+      });
     } else {
-      const pol = await apiJson('/api/employee/policy', {
+      const resp = await apiJson('/api/employee/sync', {
+        method: 'POST',
         token: profile.device_token,
         timeoutMs,
+        body: { ip: identity.primary_ip, sessions: [], activity_daily: [], work_records: [] },
       });
-      store.setCachedPolicy(pol);
+      if (resp.policy) {
+        store.setCachedPolicy(resp.policy);
+      }
+      store.reconcileServerWorkRecords({
+        employeeId: profile.employee_id,
+        deletedRecordIds: resp.deleted_record_ids || [],
+        serverStates: resp.work_record_delete_states || [],
+      });
     }
 
     for (const shot of batch.screenshots) {
@@ -744,6 +758,18 @@ function registerIpcHandlers() {
   ipcMain.handle('employee:load-work-record', (_e, workDate, recordId = null) => {
     const profile = store.loadProfile();
     return store.getWorkRecord(profile.employee_id, workDate, recordId);
+  });
+
+  ipcMain.handle('employee:request-delete-work-record', (_e, recordId) => {
+    const profile = store.loadProfile();
+    if (!profile.employee_id || !recordId) {
+      return { ok: false, snapshot: getSnapshot() };
+    }
+    const updated = store.requestDeleteWorkRecord(profile.employee_id, String(recordId));
+    if (updated) {
+      runSyncCycle().catch(() => {});
+    }
+    return { ok: Boolean(updated), snapshot: getSnapshot() };
   });
 
   ipcMain.handle('employee:upload-manual-screenshots', async (_e, { work_date, project }) => {

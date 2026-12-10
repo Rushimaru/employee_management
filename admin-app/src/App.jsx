@@ -254,6 +254,7 @@ export default function App() {
   const [recordSearch, setRecordSearch] = useState('');
   const [editEmpModal, setEditEmpModal] = useState(null);
   const [workModal, setWorkModal] = useState(null);
+  const [deleteConfirmModal, setDeleteConfirmModal] = useState(null);
 
   // Page 4: Sessions
   const [sessDate, setSessDate] = useState(todayIso());
@@ -376,8 +377,10 @@ export default function App() {
     const actH = todaySess.reduce((acc, s) => acc + Number(s.active_seconds || 0), 0) / 3600;
     const idleH = todaySess.reduce((acc, s) => acc + Number(s.idle_seconds || 0), 0) / 3600;
     const todayShots = screenshots.filter((sh) => sh.work_date === today).length;
+    const pendingDeleteCnt = records.filter((r) => r.delete_status === 'pending_delete').length;
     return {
       pendingCnt,
+      pendingDeleteCnt,
       approvedCnt,
       rejectedCnt,
       disabledCnt,
@@ -386,7 +389,12 @@ export default function App() {
       idleH,
       todayShots,
     };
-  }, [employees, sessions, screenshots]);
+  }, [employees, sessions, screenshots, records]);
+
+  const pendingDeleteRecords = useMemo(
+    () => records.filter((r) => r.delete_status === 'pending_delete'),
+    [records]
+  );
 
   const filteredRequests = useMemo(() => {
     const q = reqSearch.trim().toLowerCase();
@@ -694,6 +702,34 @@ export default function App() {
     }
   };
 
+  const handleApproveRecordDelete = async (recordId) => {
+    if (!recordId) return;
+    try {
+      if (typeof api?.approveRecordDelete !== 'function') {
+        throw new Error('Please restart the Admin app so updated Electron preload handlers load.');
+      }
+      await api.approveRecordDelete(recordId);
+      await refreshAll();
+      showToast('Project entry deleted');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  };
+
+  const handleRejectRecordDelete = async (recordId) => {
+    if (!recordId) return;
+    try {
+      if (typeof api?.rejectRecordDelete !== 'function') {
+        throw new Error('Please restart the Admin app so updated Electron preload handlers load.');
+      }
+      await api.rejectRecordDelete(recordId);
+      await refreshAll();
+      showToast('Delete request rejected — entry kept');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  };
+
   const openEditEmployeeModal = (emp) => {
     const ov = emp.policy_override || {};
     const shotSec =
@@ -820,8 +856,8 @@ export default function App() {
 
         <nav className="nav-list">
           {[
-            { id: 'approvals', label: 'PC Approvals', badge: kpis.pendingCnt },
-            { id: 'employees', label: 'Employees & Work' },
+            { id: 'approvals', label: 'PC Approvals', badge: kpis.pendingCnt + kpis.pendingDeleteCnt },
+            { id: 'employees', label: 'Employees & Work', badge: kpis.pendingDeleteCnt },
             { id: 'policy', label: 'Tracking Policy' },
             { id: 'sessions', label: 'Sessions & Shutdowns' },
             { id: 'screenshots', label: 'Screenshots Gallery' },
@@ -1091,6 +1127,71 @@ export default function App() {
                         </td>
                       </tr>
                     )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {activePage === 'approvals' && pendingDeleteRecords.length > 0 && (
+            <div className="card" style={{ marginTop: 16 }}>
+              <div className="card-header">
+                <div>
+                  <h2 className="card-title">Work Entry Delete Requests ({pendingDeleteRecords.length})</h2>
+                  <div className="card-sub">
+                    Employees requested removal of these daily project entries. Approve to delete permanently from Admin &amp; Employee apps.
+                  </div>
+                </div>
+                <span className="pill pill-warn">{pendingDeleteRecords.length} Pending</span>
+              </div>
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Employee</th>
+                      <th>Date</th>
+                      <th>Project(s)</th>
+                      <th>Status</th>
+                      <th>Task / Progress</th>
+                      <th>Requested At</th>
+                      <th>Approval</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pendingDeleteRecords.map((r) => (
+                      <tr key={r.record_id}>
+                        <td style={{ fontWeight: 700 }}>{r.employee_name || r.employee_id}</td>
+                        <td style={{ whiteSpace: 'nowrap' }}>{formatDateDmy(r.work_date)}</td>
+                        <td>{getProjectList(r).join(', ') || '-'}</td>
+                        <td>
+                          <span className={`pill ${getStatusPillClass(r.status)}`}>{r.status || '-'}</span>
+                        </td>
+                        <td style={{ maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {r.task || '-'}
+                        </td>
+                        <td style={{ whiteSpace: 'nowrap' }}>
+                          {r.delete_requested_at ? formatDateTimeDmy(r.delete_requested_at) : '-'}
+                        </td>
+                        <td>
+                          <div className="action-row">
+                            <button
+                              type="button"
+                              className="btn btn-danger btn-xs"
+                              onClick={() => setDeleteConfirmModal({ record: r, action: 'approve_delete' })}
+                            >
+                              ✓ Confirm Delete
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-xs"
+                              onClick={() => setDeleteConfirmModal({ record: r, action: 'reject_delete' })}
+                            >
+                              ✕ Keep
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>
@@ -1401,13 +1502,43 @@ export default function App() {
                                         {r.task || '-'}
                                       </td>
                                       <td>
-                                        <button
-                                          type="button"
-                                          className="btn btn-ghost btn-xs"
-                                          onClick={() => openWorkModal(r.employee_id, r)}
-                                        >
-                                          Edit
-                                        </button>
+                                        {r.delete_status === 'pending_delete' ? (
+                                          <div className="action-row">
+                                            <span className="pill pill-warn">Delete Requested</span>
+                                            <button
+                                              type="button"
+                                              className="btn btn-danger btn-xs"
+                                              onClick={() => setDeleteConfirmModal({ record: r, action: 'approve_delete' })}
+                                            >
+                                              ✓ Confirm Delete
+                                            </button>
+                                            <button
+                                              type="button"
+                                              className="btn btn-ghost btn-xs"
+                                              onClick={() => setDeleteConfirmModal({ record: r, action: 'reject_delete' })}
+                                            >
+                                              ✕ Keep
+                                            </button>
+                                          </div>
+                                        ) : (
+                                          <div className="action-row">
+                                            <button
+                                              type="button"
+                                              className="btn btn-ghost btn-xs"
+                                              onClick={() => openWorkModal(r.employee_id, r)}
+                                            >
+                                              Edit
+                                            </button>
+                                            <button
+                                              type="button"
+                                              className="btn btn-ghost btn-xs"
+                                              style={{ color: 'var(--danger)' }}
+                                              onClick={() => setDeleteConfirmModal({ record: r, action: 'approve_delete' })}
+                                            >
+                                              Delete
+                                            </button>
+                                          </div>
+                                        )}
                                       </td>
                                     </tr>
                                   );
@@ -2803,6 +2934,91 @@ export default function App() {
               >
                 Save Work Data
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Admin Delete Confirmation Modal */}
+      {deleteConfirmModal && (
+        <div className="modal-backdrop" onClick={() => setDeleteConfirmModal(null)}>
+          <div className="modal-card" style={{ maxWidth: 460 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3 className="card-title">
+                {deleteConfirmModal.action === 'reject_delete'
+                  ? 'Keep Work Entry?'
+                  : 'Confirm Delete Work Entry'}
+              </h3>
+              <button type="button" className="btn btn-ghost btn-xs" onClick={() => setDeleteConfirmModal(null)}>
+                ✕
+              </button>
+            </div>
+            <p className="card-sub" style={{ marginBottom: 12 }}>
+              {deleteConfirmModal.action === 'reject_delete'
+                ? 'Reject the employee delete request and restore this project entry as active?'
+                : 'Are you sure you want to permanently delete this project entry from both the Admin Console and Employee App?'}
+            </p>
+            <div
+              style={{
+                background: 'var(--bg-muted, #f8fafc)',
+                border: '1px solid var(--border)',
+                borderRadius: 10,
+                padding: '10px 12px',
+                fontSize: 12.5,
+                marginBottom: 16,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 4,
+              }}
+            >
+              <div>
+                <strong>Employee:</strong>{' '}
+                {deleteConfirmModal.record.employee_name || deleteConfirmModal.record.employee_id}
+              </div>
+              <div>
+                <strong>Date:</strong> {formatDateDmy(deleteConfirmModal.record.work_date)}
+              </div>
+              <div>
+                <strong>Project(s):</strong> {getProjectList(deleteConfirmModal.record).join(', ') || '-'}
+              </div>
+              <div>
+                <strong>Status:</strong> {deleteConfirmModal.record.status || '-'}
+              </div>
+              {deleteConfirmModal.record.task && (
+                <div>
+                  <strong>Task:</strong> {deleteConfirmModal.record.task}
+                </div>
+              )}
+            </div>
+            <div className="toolbar" style={{ justifyContent: 'flex-end' }}>
+              <button type="button" className="btn btn-ghost" onClick={() => setDeleteConfirmModal(null)}>
+                Cancel
+              </button>
+              {deleteConfirmModal.action === 'reject_delete' ? (
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={async () => {
+                    const id = deleteConfirmModal.record.record_id;
+                    setDeleteConfirmModal(null);
+                    await handleRejectRecordDelete(id);
+                  }}
+                >
+                  Yes, Keep Entry
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  onClick={async () => {
+                    const id = deleteConfirmModal.record.record_id;
+                    setDeleteConfirmModal(null);
+                    await handleApproveRecordDelete(id);
+                  }}
+                >
+                  Confirm &amp; Delete
+                </button>
+              )}
             </div>
           </div>
         </div>

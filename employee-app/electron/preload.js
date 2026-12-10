@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('tripolyEmployee', {
   resetEnrollmentView: () => ipcRenderer.invoke('employee:reset-view'),
   saveWorkRecord: (record) => ipcRenderer.invoke('employee:save-work-record', record),
   loadWorkRecord: (workDate) => ipcRenderer.invoke('employee:load-work-record', workDate),
+  requestDeleteWorkRecord: (recordId) => ipcRenderer.invoke('employee:request-delete-work-record', recordId),
   uploadManualScreenshots: (payload) => ipcRenderer.invoke('employee:upload-manual-screenshots', payload),
   setActiveProject: (project) => ipcRenderer.invoke('employee:set-active-project', project),
   triggerSyncNow: () => ipcRenderer.invoke('employee:sync-now'),

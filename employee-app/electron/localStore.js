@@ -232,6 +232,67 @@ class LocalEmployeeStore {
     return this.state.work_records.filter((r) => r.employee_id === employeeId);
   }
 
+  requestDeleteWorkRecord(employeeId, recordId) {
+    const idx = this.state.work_records.findIndex(
+      (r) => r.employee_id === employeeId && r.record_id === recordId
+    );
+    if (idx < 0) return null;
+    const now = nowIsoSeconds();
+    const updated = {
+      ...this.state.work_records[idx],
+      delete_status: 'pending_delete',
+      delete_requested_at: now,
+      updated_at: now,
+    };
+    this.state.work_records[idx] = updated;
+    this.enqueue('work_record', updated);
+    this._persist();
+    return updated;
+  }
+
+  reconcileServerWorkRecords({ employeeId, deletedRecordIds = [], serverStates = [] }) {
+    let changed = false;
+    const delSet = new Set((deletedRecordIds || []).filter(Boolean));
+    if (delSet.size > 0) {
+      const prevLen = this.state.work_records.length;
+      this.state.work_records = this.state.work_records.filter(
+        (r) => !(r.employee_id === employeeId && delSet.has(r.record_id))
+      );
+      if (this.state.work_records.length !== prevLen) changed = true;
+
+      const prevQ = this.state.sync_queue.length;
+      this.state.sync_queue = this.state.sync_queue.filter(
+        (q) => !(q.entity_type === 'work_record' && (delSet.has(q.key) || delSet.has(q.payload?.record_id)))
+      );
+      if (this.state.sync_queue.length !== prevQ) changed = true;
+    }
+
+    if (Array.isArray(serverStates) && serverStates.length > 0) {
+      const queuedIds = new Set(
+        this.state.sync_queue
+          .filter((q) => q.entity_type === 'work_record')
+          .map((q) => q.key)
+      );
+      const stateById = new Map(serverStates.map((s) => [s.record_id, s]));
+      for (const rec of this.state.work_records) {
+        if (rec.employee_id !== employeeId) continue;
+        if (queuedIds.has(rec.record_id)) continue;
+        const srv = stateById.get(rec.record_id);
+        if (!srv) continue;
+        if ((rec.delete_status || '') !== (srv.delete_status || '')) {
+          rec.delete_status = srv.delete_status || '';
+          if (srv.delete_rejected_at) rec.delete_rejected_at = srv.delete_rejected_at;
+          changed = true;
+        }
+      }
+    }
+
+    if (changed) {
+      this._persist();
+    }
+    return changed;
+  }
+
   insertScreenshot(shot, { enqueueSync = true } = {}) {
     const idx = this.state.screenshots.findIndex((s) => s.screenshot_id === shot.screenshot_id);
     if (idx >= 0) {

@@ -87,11 +87,13 @@ export default function App() {
 
   // Workboard form
   const [editingRecordId, setEditingRecordId] = useState('');
-  const [workDate, setWorkDate] = useState(todayIso());
+  const [deleteModalRecord, setDeleteModalRecord] = useState(null);
   const [projectsList, setProjectsList] = useState([]);
   const [projectDraft, setProjectDraft] = useState('');
+  const [projectStartDate, setProjectStartDate] = useState(todayIso());
   const [projectStartTime, setProjectStartTime] = useState('');
   const [projectStartAmPm, setProjectStartAmPm] = useState('AM');
+  const [projectEndDate, setProjectEndDate] = useState('');
   const [projectEndTime, setProjectEndTime] = useState('');
   const [projectEndAmPm, setProjectEndAmPm] = useState('PM');
   const [preservedTiming, setPreservedTiming] = useState({
@@ -366,8 +368,11 @@ export default function App() {
 
   const applyRecordToForm = (rec) => {
     if (!rec) return;
+    if (rec.delete_status === 'pending_delete') {
+      showToast('This entry has a pending delete request awaiting Admin approval');
+      return;
+    }
     setEditingRecordId(rec.record_id || '');
-    setWorkDate(rec.work_date || todayIso());
     const parsedProjects = Array.isArray(rec.projects) && rec.projects.length
       ? rec.projects
       : String(rec.project || '')
@@ -378,8 +383,13 @@ export default function App() {
     setProjectDraft('');
     const stSplit = splitIsoTo12h(rec.started_at);
     const endSplit = splitIsoTo12h(rec.completed_at);
+    const endIsoDate = /^\d{4}-\d{2}-\d{2}/.test(String(rec.completed_at || ''))
+      ? String(rec.completed_at).slice(0, 10)
+      : '';
+    setProjectStartDate(stSplit.date || rec.work_date || todayIso());
     setProjectStartTime(stSplit.time);
     setProjectStartAmPm(stSplit.ampm);
+    setProjectEndDate(endSplit.date || endIsoDate);
     setProjectEndTime(endSplit.time);
     setProjectEndAmPm(endSplit.ampm);
     setPreservedTiming({
@@ -396,22 +406,14 @@ export default function App() {
     showToast(`Editing entry (${rec.project || formatDateDmy(rec.work_date)})`);
   };
 
-  const handleLoadDate = async () => {
-    const rec = await api.loadWorkRecord(workDate);
-    if (!rec) {
-      showToast(`No saved record found for ${formatDateDmy(workDate)}`);
-      return;
-    }
-    applyRecordToForm(rec);
-  };
-
   const clearWorkForm = () => {
     setEditingRecordId('');
-    setWorkDate(todayIso());
     setProjectsList([]);
     setProjectDraft('');
+    setProjectStartDate(todayIso());
     setProjectStartTime('');
     setProjectStartAmPm('AM');
+    setProjectEndDate('');
     setProjectEndTime('');
     setProjectEndAmPm('PM');
     setPreservedTiming({ office_in: '', desktop_in: '', system_out: '', started_at: '', completed_at: '' });
@@ -422,41 +424,76 @@ export default function App() {
 
   const handleSaveRecord = async (e) => {
     e.preventDefault();
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(workDate.trim())) {
-      showToast('Enter Work Date as DD/MM/YYYY');
+    const cleanStartDate = projectStartDate.trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanStartDate)) {
+      showToast('Enter Project Start Date as DD/MM/YYYY');
       return;
     }
+    const cleanEndDate = projectEndDate.trim();
+    if (cleanEndDate && !/^\d{4}-\d{2}-\d{2}$/.test(cleanEndDate)) {
+      showToast('Enter Project End Date as DD/MM/YYYY');
+      return;
+    }
+
     const finalProjects = [...projectsList];
     const draft = projectDraft.trim();
     if (draft && !finalProjects.some((p) => p.toLowerCase() === draft.toLowerCase())) {
       finalProjects.push(draft);
     }
 
-    const startDateBase = preservedTiming.started_at ? preservedTiming.started_at.slice(0, 10) : workDate.trim();
+    const prevStartDate = preservedTiming.started_at ? preservedTiming.started_at.slice(0, 10) : '';
     const manualStartIso = projectStartTime.trim()
-      ? combineDateAnd12hToIso(startDateBase, projectStartTime, projectStartAmPm)
+      ? combineDateAnd12hToIso(cleanStartDate, projectStartTime, projectStartAmPm)
       : '';
-    const startedAt =
-      manualStartIso && manualStartIso.slice(0, 16) !== preservedTiming.started_at.slice(0, 16)
-        ? manualStartIso
-        : preservedTiming.started_at || manualStartIso || nowIsoSeconds();
+    let startedAt = preservedTiming.started_at || '';
+    if (manualStartIso) {
+      if (
+        manualStartIso.slice(0, 16) !== preservedTiming.started_at.slice(0, 16) ||
+        cleanStartDate !== prevStartDate
+      ) {
+        startedAt = manualStartIso;
+      }
+    } else if (!startedAt || cleanStartDate !== prevStartDate) {
+      startedAt =
+        cleanStartDate === todayIso()
+          ? nowIsoSeconds()
+          : `${cleanStartDate}T${nowIsoSeconds().slice(11)}`;
+    }
+
+    const effectiveEndDate =
+      cleanEndDate ||
+      (preservedTiming.completed_at ? preservedTiming.completed_at.slice(0, 10) : todayIso());
+    const prevEndDate = preservedTiming.completed_at ? preservedTiming.completed_at.slice(0, 10) : '';
+    const manualEndIso = projectEndTime.trim()
+      ? combineDateAnd12hToIso(effectiveEndDate, projectEndTime, projectEndAmPm)
+      : '';
 
     let completedAt = '';
     if (status === 'Completed') {
-      const endDateBase = preservedTiming.completed_at ? preservedTiming.completed_at.slice(0, 10) : todayIso();
-      const manualEndIso = projectEndTime.trim()
-        ? combineDateAnd12hToIso(endDateBase, projectEndTime, projectEndAmPm)
-        : '';
-      completedAt =
-        manualEndIso && manualEndIso.slice(0, 16) !== preservedTiming.completed_at.slice(0, 16)
-          ? manualEndIso
-          : preservedTiming.completed_at || manualEndIso || nowIsoSeconds();
+      if (
+        manualEndIso &&
+        (manualEndIso.slice(0, 16) !== preservedTiming.completed_at.slice(0, 16) ||
+          effectiveEndDate !== prevEndDate)
+      ) {
+        completedAt = manualEndIso;
+      } else if (preservedTiming.completed_at && effectiveEndDate === prevEndDate) {
+        completedAt = preservedTiming.completed_at;
+      } else {
+        completedAt =
+          effectiveEndDate === todayIso()
+            ? nowIsoSeconds()
+            : `${effectiveEndDate}T${nowIsoSeconds().slice(11)}`;
+      }
+    } else if (manualEndIso) {
+      completedAt = manualEndIso;
+    } else if (cleanEndDate) {
+      completedAt = cleanEndDate;
     }
 
     const activeHours = Number((snap.daily_active_seconds / 3600).toFixed(2));
     const res = await api.saveWorkRecord({
       record_id: editingRecordId || undefined,
-      work_date: workDate.trim(),
+      work_date: cleanStartDate,
       projects: finalProjects,
       project: finalProjects.join(', '),
       started_at: startedAt,
@@ -466,7 +503,7 @@ export default function App() {
       system_out: preservedTiming.system_out || '',
       lunch_time: lunchWindowLabel,
       break_hours: 1,
-      work_hours: workDate === todayIso() ? activeHours : null,
+      work_hours: cleanStartDate === todayIso() ? activeHours : null,
       status,
       task: task.trim(),
       remarks: remarks.trim(),
@@ -474,8 +511,8 @@ export default function App() {
     setSnap(res.snapshot);
     showToast(
       editingRecordId
-        ? `Updated entry for ${formatDateDmy(workDate)}`
-        : `Saved project entry for ${formatDateDmy(workDate)} and queued for sync`
+        ? `Updated entry for ${formatDateDmy(cleanStartDate)}`
+        : `Saved project entry for ${formatDateDmy(cleanStartDate)} and queued for sync`
     );
     clearWorkForm();
   };
@@ -715,16 +752,14 @@ export default function App() {
                   <div>
                     <h3 className="card-title">Project &amp; Task Details</h3>
                     <p className="card-subtitle">
-                      PC start/shutdown &amp; activity tracking are automatic — enter your project work below
+                      PC start/shutdown &amp; activity tracking are automatic — enter your project start/end dates &amp; work below
                     </p>
                   </div>
-                  <div className="row">
-                    {editingRecordId && <span className="pill pill-info">Editing Saved Entry</span>}
-                    <DatePickerInput value={workDate} onChange={setWorkDate} width={155} />
-                    <button type="button" className="btn btn-secondary" onClick={handleLoadDate}>
-                      Load Date
-                    </button>
-                  </div>
+                  {editingRecordId && (
+                    <div className="row">
+                      <span className="pill pill-info">Editing Saved Entry</span>
+                    </div>
+                  )}
                 </div>
 
                 <div>
@@ -781,8 +816,13 @@ export default function App() {
 
                 <div className="two-col">
                   <div>
-                    <label style={{ display: 'block', marginBottom: 5 }}>Project Start Time</label>
-                    <div className="row">
+                    <label style={{ display: 'block', marginBottom: 5 }}>Project Start Date &amp; Time</label>
+                    <div className="row" style={{ flexWrap: 'wrap' }}>
+                      <DatePickerInput
+                        value={projectStartDate}
+                        onChange={setProjectStartDate}
+                        width={145}
+                      />
                       <TimePickerInput
                         value={projectStartTime}
                         onChange={setProjectStartTime}
@@ -795,6 +835,7 @@ export default function App() {
                         className="btn btn-ghost"
                         onClick={() => {
                           const now = nowTime12h();
+                          setProjectStartDate(todayIso());
                           setProjectStartTime(now.time);
                           setProjectStartAmPm(now.ampm);
                         }}
@@ -805,8 +846,15 @@ export default function App() {
                   </div>
 
                   <div>
-                    <label style={{ display: 'block', marginBottom: 5 }}>Project Completed Time</label>
-                    <div className="row">
+                    <label style={{ display: 'block', marginBottom: 5 }}>Project End Date &amp; Time</label>
+                    <div className="row" style={{ flexWrap: 'wrap' }}>
+                      <DatePickerInput
+                        value={projectEndDate}
+                        onChange={setProjectEndDate}
+                        width={145}
+                        allowClear
+                        placeholder="DD/MM/YYYY"
+                      />
                       <TimePickerInput
                         value={projectEndTime}
                         onChange={setProjectEndTime}
@@ -819,6 +867,7 @@ export default function App() {
                         className="btn btn-ghost"
                         onClick={() => {
                           const now = nowTime12h();
+                          setProjectEndDate(todayIso());
                           setProjectEndTime(now.time);
                           setProjectEndAmPm(now.ampm);
                           setStatus('Completed');
@@ -840,11 +889,16 @@ export default function App() {
                         className={`status-choice ${status === opt ? 'active' : ''}`}
                         onClick={() => {
                           setStatus(opt);
-                          if (opt === 'Completed' && !projectEndTime.trim()) {
-                            const now = nowTime12h();
-                            setProjectEndTime(now.time);
-                            setProjectEndAmPm(now.ampm);
-                          } else if (opt !== 'Completed') {
+                          if (opt === 'Completed') {
+                            if (!projectEndDate.trim()) {
+                              setProjectEndDate(todayIso());
+                            }
+                            if (!projectEndTime.trim()) {
+                              const now = nowTime12h();
+                              setProjectEndTime(now.time);
+                              setProjectEndAmPm(now.ampm);
+                            }
+                          } else {
                             setProjectEndTime('');
                           }
                         }}
@@ -920,8 +974,8 @@ export default function App() {
                       <tr>
                         <th>Date</th>
                         <th>Project(s) / Client</th>
-                        <th>Start Time</th>
-                        <th>Completed Time</th>
+                        <th>Start Date &amp; Time</th>
+                        <th>End Date &amp; Time</th>
                         <th>Status</th>
                         <th>Task / Progress</th>
                         <th>Remarks</th>
@@ -972,14 +1026,29 @@ export default function App() {
                             <td style={{ maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                               {r.remarks || '-'}
                             </td>
-                            <td>
-                              <button
-                                type="button"
-                                className={`btn btn-xs ${editingRecordId === r.record_id ? 'btn-primary' : 'btn-secondary'}`}
-                                onClick={() => applyRecordToForm(r)}
-                              >
-                                {editingRecordId === r.record_id ? 'Editing' : '✎ Edit'}
-                              </button>
+                            <td style={{ whiteSpace: 'nowrap' }}>
+                              {r.delete_status === 'pending_delete' ? (
+                                <span className="pill pill-warning" title="Waiting for Admin approval to delete">
+                                  Delete Pending
+                                </span>
+                              ) : (
+                                <div className="row" style={{ gap: 6 }}>
+                                  <button
+                                    type="button"
+                                    className={`btn btn-xs ${editingRecordId === r.record_id ? 'btn-primary' : 'btn-secondary'}`}
+                                    onClick={() => applyRecordToForm(r)}
+                                  >
+                                    {editingRecordId === r.record_id ? 'Editing' : '✎ Edit'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-danger btn-xs"
+                                    onClick={() => setDeleteModalRecord(r)}
+                                  >
+                                    Delete
+                                  </button>
+                                </div>
+                              )}
                             </td>
                           </tr>
                         );
@@ -1056,6 +1125,91 @@ export default function App() {
           )}
         </div>
       </div>
+
+      {deleteModalRecord && (
+        <div className="modal-backdrop" onClick={() => setDeleteModalRecord(null)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3 className="card-title" style={{ margin: 0 }}>Confirm Delete Request</h3>
+              <button type="button" className="btn btn-ghost btn-xs" onClick={() => setDeleteModalRecord(null)}>
+                ✕
+              </button>
+            </div>
+            <p style={{ margin: '0 0 12px', fontSize: 13, color: 'var(--text-sec)' }}>
+              Are you sure you want to request deletion of this entry? It will stay marked <strong>Delete Pending</strong> until Admin confirms it.
+            </p>
+            <div
+              style={{
+                background: 'var(--card-alt)',
+                border: '1px solid var(--border)',
+                borderRadius: 10,
+                padding: '10px 12px',
+                fontSize: 12.5,
+                marginBottom: 16,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 4,
+              }}
+            >
+              <div>
+                <strong>Project(s):</strong>{' '}
+                {Array.isArray(deleteModalRecord.projects) && deleteModalRecord.projects.length
+                  ? deleteModalRecord.projects.join(', ')
+                  : deleteModalRecord.project || '-'}
+              </div>
+              <div>
+                <strong>Start:</strong>{' '}
+                {deleteModalRecord.started_at
+                  ? formatDateTimeDmy(deleteModalRecord.started_at)
+                  : formatDateDmy(deleteModalRecord.work_date)}
+              </div>
+              <div>
+                <strong>Status:</strong> {deleteModalRecord.status || '-'}
+              </div>
+              {deleteModalRecord.task && (
+                <div>
+                  <strong>Task:</strong> {deleteModalRecord.task}
+                </div>
+              )}
+            </div>
+            <div className="between" style={{ justifyContent: 'flex-end', gap: 8 }}>
+              <button type="button" className="btn btn-ghost" onClick={() => setDeleteModalRecord(null)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={async () => {
+                  try {
+                    if (typeof api?.requestDeleteWorkRecord !== 'function') {
+                      throw new Error('Please quit (from System Tray) and restart the Employee app to load the latest update.');
+                    }
+                    const target = deleteModalRecord;
+                    if (!target?.record_id) {
+                      throw new Error('Cannot delete an entry without a record ID.');
+                    }
+                    if (editingRecordId === target.record_id) {
+                      clearWorkForm();
+                    }
+                    const res = await api.requestDeleteWorkRecord(target.record_id);
+                    if (!res?.ok) {
+                      throw new Error('Failed to queue delete request.');
+                    }
+                    setSnap(res.snapshot);
+                    setDeleteModalRecord(null);
+                    showToast('Delete request sent for Admin approval');
+                  } catch (err) {
+                    setDeleteModalRecord(null);
+                    showToast(err?.message || 'Delete request failed');
+                  }
+                }}
+              >
+                Confirm Delete Request
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {toast && <div className="toast">{toast}</div>}
     </div>

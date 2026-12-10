@@ -418,6 +418,9 @@ export class TripolyService {
     for (const rec of workRecords) {
       const recordId = rec.record_id || crypto.randomUUID();
       const existing = await this.db.workRecords.findOne({ record_id: recordId }, { projection: { _id: 0 } });
+      if (existing?.is_deleted) {
+        continue;
+      }
       const projectsList = Array.isArray(rec.projects)
         ? rec.projects.map((p) => String(p).trim()).filter(Boolean)
         : [];
@@ -428,6 +431,20 @@ export class TripolyService {
           : rec.status === 'Completed'
           ? existing?.completed_at || rec.updated_at || nowIsoSeconds()
           : '';
+
+      let deleteStatus = '';
+      let deleteRequestedAt = existing?.delete_requested_at || '';
+      if (rec.delete_status === 'pending_delete') {
+        const reqAt = String(rec.delete_requested_at || '');
+        const rejAt = String(existing?.delete_rejected_at || '');
+        if (rejAt && (!reqAt || reqAt <= rejAt)) {
+          deleteStatus = '';
+        } else {
+          deleteStatus = 'pending_delete';
+          deleteRequestedAt = reqAt || existing?.delete_requested_at || nowIsoSeconds();
+        }
+      }
+
       const doc = {
         ...rec,
         record_id: recordId,
@@ -439,6 +456,10 @@ export class TripolyService {
         completed_at: completedAt,
         lunch_time: rec.lunch_time || '1:30 PM to 2:30 PM',
         break_hours: Number(rec.break_hours ?? 1) || 1,
+        delete_status: deleteStatus,
+        delete_requested_at: deleteRequestedAt,
+        delete_rejected_at: existing?.delete_rejected_at || '',
+        is_deleted: false,
         updated_at: rec.updated_at || nowIsoSeconds(),
       };
       await this.db.workRecords.updateOne(
@@ -448,11 +469,25 @@ export class TripolyService {
       );
     }
 
+    const [deletedDocs, activeWorkRecords] = await Promise.all([
+      this.db.workRecords
+        .find({ employee_id: empId, is_deleted: true }, { projection: { _id: 0, record_id: 1 } })
+        .toArray(),
+      this.listWorkRecords({ employeeId: empId }),
+    ]);
+
     return {
       ok: true,
       synced_sessions: sessions.length,
       synced_activity: activityDaily.length,
       synced_records: workRecords.length,
+      deleted_record_ids: deletedDocs.map((d) => d.record_id),
+      work_record_delete_states: activeWorkRecords.map((r) => ({
+        record_id: r.record_id,
+        delete_status: r.delete_status || '',
+        delete_rejected_at: r.delete_rejected_at || '',
+        updated_at: r.updated_at || '',
+      })),
       policy: await this.getEffectivePolicy(emp),
     };
   }
@@ -537,6 +572,10 @@ export class TripolyService {
       productivity: rec.productivity || '',
       task: rec.task || '',
       remarks: rec.remarks || '',
+      delete_status: existing?.delete_status || '',
+      delete_requested_at: existing?.delete_requested_at || '',
+      delete_rejected_at: existing?.delete_rejected_at || '',
+      is_deleted: false,
       updated_by: 'admin',
       updated_at: nowIsoSeconds(),
     };
@@ -546,6 +585,50 @@ export class TripolyService {
       { upsert: true }
     );
     return doc;
+  }
+
+  async approveWorkRecordDelete(recordId) {
+    const existing = await this.db.workRecords.findOne({ record_id: recordId }, { projection: { _id: 0 } });
+    if (!existing) {
+      throw new HttpError(404, 'Work record not found.');
+    }
+    const now = nowIsoSeconds();
+    await this.db.workRecords.updateOne(
+      { record_id: recordId },
+      {
+        $set: {
+          is_deleted: true,
+          delete_status: 'approved_deleted',
+          deleted_at: now,
+          updated_by: 'admin',
+          updated_at: now,
+        },
+      }
+    );
+    return { ok: true, record_id: recordId };
+  }
+
+  async rejectWorkRecordDelete(recordId) {
+    const existing = await this.db.workRecords.findOne(
+      { record_id: recordId, is_deleted: { $ne: true } },
+      { projection: { _id: 0 } }
+    );
+    if (!existing) {
+      throw new HttpError(404, 'Work record not found.');
+    }
+    const now = nowIsoSeconds();
+    await this.db.workRecords.updateOne(
+      { record_id: recordId },
+      {
+        $set: {
+          delete_status: '',
+          delete_rejected_at: now,
+          updated_by: 'admin',
+          updated_at: now,
+        },
+      }
+    );
+    return this.db.workRecords.findOne({ record_id: recordId }, { projection: { _id: 0 } });
   }
 
   async listSessions({ workDate = null, employeeId = null } = {}) {
@@ -566,7 +649,7 @@ export class TripolyService {
   }
 
   async listWorkRecords({ workDate = null, employeeId = null } = {}) {
-    const q = {};
+    const q = { is_deleted: { $ne: true } };
     if (workDate) q.work_date = workDate;
     if (employeeId) q.employee_id = employeeId;
     return this.db.workRecords

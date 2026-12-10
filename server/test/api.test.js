@@ -267,5 +267,56 @@ describe('TRIPOLY Express API end-to-end', () => {
     assert.equal(updatedRec2.started_at, '2026-12-02T14:30:00');
     assert.equal(updatedRec2.completed_at, '2026-12-02T18:10:00');
     assert.equal(bundle.screenshots.length, 1);
+
+    // Employee requests delete on rec-1 -> Admin approves -> removed from active records & flagged for client sync
+    const reqDelRes = await fetch(`${baseUrl}/api/employee/sync`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${deviceToken}`,
+      },
+      body: JSON.stringify({
+        work_records: [
+          {
+            record_id: 'rec-1',
+            work_date: '2026-12-02',
+            projects: ['Villa Render', 'Clubhouse Interior'],
+            project: 'Villa Render, Clubhouse Interior',
+            delete_status: 'pending_delete',
+            delete_requested_at: '2026-12-02T18:30:00',
+            updated_at: '2026-12-02T18:30:00',
+          },
+        ],
+      }),
+    }).then((r) => r.json());
+    assert.equal(reqDelRes.ok, true);
+
+    const recsPending = await fetch(`${baseUrl}/api/admin/records`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    }).then((r) => r.json());
+    const rec1Pending = recsPending.records.find((r) => r.record_id === 'rec-1');
+    assert.equal(rec1Pending.delete_status, 'pending_delete');
+
+    const appDel = await fetch(`${baseUrl}/api/admin/records/rec-1/approve-delete`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(appDel.status, 200);
+
+    const bundleAfter = await fetch(`${baseUrl}/api/admin/export-bundle`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    }).then((r) => r.json());
+    assert.equal(bundleAfter.work_records.length, 1);
+    assert.equal(bundleAfter.work_records[0].record_id, 'rec-2');
+
+    const postDelSync = await fetch(`${baseUrl}/api/employee/sync`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${deviceToken}`,
+      },
+      body: JSON.stringify({ work_records: [] }),
+    }).then((r) => r.json());
+    assert.ok(postDelSync.deleted_record_ids.includes('rec-1'));
   });
 });
