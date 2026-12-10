@@ -31,6 +31,14 @@ function formatDateTimeDmy(val) {
   return formatDateDmy(s);
 }
 
+function formatDurationHms(seconds) {
+  const s = Math.max(0, Math.floor(Number(seconds || 0)));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  return `${String(h).padStart(2, '0')}h ${String(m).padStart(2, '0')}m ${String(rem).padStart(2, '0')}s`;
+}
+
 function styleSheet(ws) {
   ws.views = [{ state: 'frozen', ySplit: 1 }];
   const headerRow = ws.getRow(1);
@@ -62,8 +70,9 @@ async function exportUserExcel({ username, sessions, workRecords, screenshots, e
     'Login At',
     'Logout At',
     'Logout Reason',
-    'Active Hours',
-    'Idle Hours',
+    'Active Time',
+    'Render Time',
+    'Idle Time',
   ]);
   for (const s of sessions || []) {
     wsSess.addRow([
@@ -74,8 +83,9 @@ async function exportUserExcel({ username, sessions, workRecords, screenshots, e
       formatDateTimeDmy(s.login_at),
       s.logout_at ? formatDateTimeDmy(s.logout_at) : 'Active / Open',
       s.logout_reason || '-',
-      Number((Number(s.active_seconds || 0) / 3600).toFixed(2)),
-      Number((Number(s.idle_seconds || 0) / 3600).toFixed(2)),
+      formatDurationHms(s.active_seconds),
+      formatDurationHms(s.render_seconds),
+      formatDurationHms(s.idle_seconds),
     ]);
   }
 
@@ -145,6 +155,7 @@ async function exportMasterExcel(bundle, excelDir) {
   const wsEmp = wb.addWorksheet('Employee Register');
   wsEmp.addRow([
     'Employee',
+    'Branch',
     'Designation',
     'PC ID',
     'Hostname',
@@ -161,6 +172,7 @@ async function exportMasterExcel(bundle, excelDir) {
       (ov.screenshot_interval_minutes !== undefined ? Number(ov.screenshot_interval_minutes) * 60 : 'Global');
     wsEmp.addRow([
       e.name || '',
+      e.branch || 'Ahmedabad',
       e.role || '',
       e.pc_id || '',
       e.hostname || '',
@@ -172,7 +184,7 @@ async function exportMasterExcel(bundle, excelDir) {
   }
 
   const wsSess = wb.addWorksheet('Sessions (Login-Logout)');
-  wsSess.addRow(['Employee', 'Date', 'PC ID', 'IP', 'Login At', 'Logout At', 'Logout Reason', 'Active Hours', 'Idle Hours']);
+  wsSess.addRow(['Employee', 'Date', 'PC ID', 'IP', 'Login At', 'Logout At', 'Logout Reason', 'Active Time', 'Render Time', 'Idle Time']);
   for (const s of sessions) {
     wsSess.addRow([
       s.employee_name || '',
@@ -182,23 +194,27 @@ async function exportMasterExcel(bundle, excelDir) {
       formatDateTimeDmy(s.login_at),
       s.logout_at ? formatDateTimeDmy(s.logout_at) : 'Active / Open',
       s.logout_reason || '-',
-      Number((Number(s.active_seconds || 0) / 3600).toFixed(2)),
-      Number((Number(s.idle_seconds || 0) / 3600).toFixed(2)),
+      formatDurationHms(s.active_seconds),
+      formatDurationHms(s.render_seconds),
+      formatDurationHms(s.idle_seconds),
     ]);
   }
 
   const wsAct = wb.addWorksheet('Activity & Idle Hours');
-  wsAct.addRow(['Employee', 'Date', 'Active Seconds', 'Active Hours', 'Idle Seconds', 'Idle Hours']);
+  wsAct.addRow(['Employee', 'Date', 'Active Time', 'Render Time', 'Idle Time', 'Active Seconds', 'Render Seconds', 'Idle Seconds']);
   for (const a of activityDaily) {
     const asec = Number(a.active_seconds || 0);
+    const rsec = Number(a.render_seconds || 0);
     const isec = Number(a.idle_seconds || 0);
     wsAct.addRow([
       a.employee_name || '',
       formatDateDmy(a.work_date),
-      Number(asec.toFixed(1)),
-      Number((asec / 3600).toFixed(2)),
-      Number(isec.toFixed(1)),
-      Number((isec / 3600).toFixed(2)),
+      formatDurationHms(asec),
+      formatDurationHms(rsec),
+      formatDurationHms(isec),
+      Math.floor(asec),
+      Math.floor(rsec),
+      Math.floor(isec),
     ]);
   }
 

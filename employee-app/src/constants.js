@@ -1,6 +1,8 @@
 export const COMPANY_EMAIL = 'info@tripolystudio.com';
 export const COMPANY_PHONE = '9898371717';
 
+export const BRANCHES = ['Ahmedabad', 'Surat', 'Gurgaon', 'Bangalore'];
+
 export const DESIGNATIONS = [
   '3D Visualizer – Exterior',
   '3D Visualizer – Interior',
@@ -45,19 +47,80 @@ export function formatHms(seconds) {
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
 }
 
-export function todayIso() {
-  const d = new Date();
+export function formatDurationHms(seconds) {
+  const s = Math.max(0, Math.floor(Number(seconds || 0)));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  return `${String(h).padStart(2, '0')}h ${String(m).padStart(2, '0')}m ${String(rem).padStart(2, '0')}s`;
+}
+
+let trustedOffsetMs = 0;
+let trustedTimeZone = 'Asia/Kolkata';
+
+export function setTrustedClock({ offsetMs = 0, timeZone = '' } = {}) {
+  if (Number.isFinite(Number(offsetMs))) {
+    trustedOffsetMs = Number(offsetMs);
+  }
+  if (timeZone && typeof timeZone === 'string') {
+    trustedTimeZone = timeZone;
+  }
+}
+
+function getTrustedParts(ms = Date.now() + trustedOffsetMs) {
+  const d = new Date(ms);
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: trustedTimeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(d);
+    const map = {};
+    for (const p of parts) {
+      if (p.type !== 'literal') map[p.type] = p.value;
+    }
+    if (map.year && map.month && map.day && map.hour && map.minute && map.second) {
+      return {
+        year: map.year,
+        month: map.month,
+        day: map.day,
+        hourNum: Number(map.hour),
+        hour: map.hour,
+        minute: map.minute,
+        second: map.second,
+      };
+    }
+  } catch {
+    // Fallback to local clock formatting
+  }
   const p = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  return {
+    year: String(d.getFullYear()),
+    month: p(d.getMonth() + 1),
+    day: p(d.getDate()),
+    hourNum: d.getHours(),
+    hour: p(d.getHours()),
+    minute: p(d.getMinutes()),
+    second: p(d.getSeconds()),
+  };
+}
+
+export function todayIso() {
+  const t = getTrustedParts();
+  return `${t.year}-${t.month}-${t.day}`;
 }
 
 export function nowTime12h() {
-  const d = new Date();
-  let h = d.getHours();
+  const t = getTrustedParts();
+  let h = t.hourNum;
   const ampm = h >= 12 ? 'PM' : 'AM';
   h = h % 12 || 12;
-  const m = String(d.getMinutes()).padStart(2, '0');
-  return { time: `${String(h).padStart(2, '0')}:${m}`, ampm };
+  return { time: `${String(h).padStart(2, '0')}:${t.minute}`, ampm };
 }
 
 export function splitTime12h(str) {
@@ -99,9 +162,8 @@ export function formatDateTimeDmy(val) {
 }
 
 export function nowIsoSeconds() {
-  const d = new Date();
-  const p = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  const t = getTrustedParts();
+  return `${t.year}-${t.month}-${t.day}T${t.hour}:${t.minute}:${t.second}`;
 }
 
 export function combineDateAnd12hToIso(dateIso, time12, ampm) {

@@ -1,14 +1,17 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  BRANCHES,
   COMPANY_EMAIL,
   COMPANY_PHONE,
   DESIGNATIONS,
   combineDateAnd12hToIso,
   formatDateDmy,
   formatDateTimeDmy,
+  formatDurationHms,
   formatHms,
   nowIsoSeconds,
   nowTime12h,
+  setTrustedClock,
   splitIsoTo12h,
   todayIso,
 } from './constants';
@@ -82,6 +85,7 @@ export default function App() {
   // Enrollment form
   const [enrollUrl, setEnrollUrl] = useState('https://employee-api.theboxsync.com');
   const [enrollName, setEnrollName] = useState('');
+  const [enrollBranch, setEnrollBranch] = useState(BRANCHES[0]);
   const [enrollRole, setEnrollRole] = useState(DESIGNATIONS[0]);
   const [submittingEnroll, setSubmittingEnroll] = useState(false);
 
@@ -116,14 +120,25 @@ export default function App() {
   };
 
   useEffect(() => {
-    api.getBootstrap().then((data) => {
+    const applySnap = (data) => {
+      if (data) {
+        setTrustedClock({
+          offsetMs: data.trusted_clock_offset_ms ?? 0,
+          timeZone: data.studio_timezone || 'Asia/Kolkata',
+        });
+      }
       setSnap(data);
+    };
+
+    api.getBootstrap().then((data) => {
+      applySnap(data);
       if (data.settings?.server_url) setEnrollUrl(data.settings.server_url);
       if (data.profile?.name) setEnrollName(data.profile.name);
+      if (data.profile?.branch) setEnrollBranch(data.profile.branch);
       if (data.profile?.role) setEnrollRole(data.profile.role);
     });
 
-    const unsubState = api.onStateUpdate((data) => setSnap(data));
+    const unsubState = api.onStateUpdate((data) => applySnap(data));
     const unsubNav = api.onNavigateTab((tab) => {
       setActiveTab(tab === 'screenshots' ? 'workboard' : tab);
     });
@@ -191,10 +206,6 @@ export default function App() {
     const handleEnrollSubmit = async (e) => {
       e.preventDefault();
       setErrorMsg('');
-      if (!enrollUrl.startsWith('http://') && !enrollUrl.startsWith('https://')) {
-        setErrorMsg('Enter a valid http:// or https:// server URL.');
-        return;
-      }
       if (!enrollName.trim()) {
         setErrorMsg('Please enter your full name.');
         return;
@@ -204,6 +215,7 @@ export default function App() {
         const nextSnap = await api.submitEnrollment({
           server_url: enrollUrl,
           name: enrollName,
+          branch: enrollBranch,
           role: enrollRole,
         });
         setSnap(nextSnap);
@@ -234,9 +246,6 @@ export default function App() {
           </div>
           <form onSubmit={handleEnrollSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <div className="form-grid" style={{ gridTemplateColumns: '155px 1fr' }}>
-              <label>VPS Server URL (HTTPS)</label>
-              <input value={enrollUrl} onChange={(e) => setEnrollUrl(e.target.value)} required />
-
               <label>Employee Full Name</label>
               <input
                 value={enrollName}
@@ -244,6 +253,15 @@ export default function App() {
                 placeholder="e.g. Rahul Patel"
                 required
               />
+
+              <label>Branch</label>
+              <select value={enrollBranch} onChange={(e) => setEnrollBranch(e.target.value)}>
+                {BRANCHES.map((b) => (
+                  <option key={b} value={b}>
+                    {b}
+                  </option>
+                ))}
+              </select>
 
               <label>Designation / Role</label>
               <select value={enrollRole} onChange={(e) => setEnrollRole(e.target.value)}>
@@ -302,7 +320,7 @@ export default function App() {
           <div className="card-header between">
             <div>
               <h2 className="card-title">Workstation Access Status</h2>
-              <p className="card-subtitle">Employee: {profile?.name}</p>
+              <p className="card-subtitle">Employee: {profile?.name} • Branch: {profile?.branch || 'Ahmedabad'}</p>
             </div>
             <span className={`pill ${statusTone}`}>
               <span className="pulse-dot" />
@@ -312,9 +330,6 @@ export default function App() {
           <div className="hw-strip" style={{ marginBottom: 14 }}>
             <div>
               <strong>PC ID:</strong> {identity?.pc_id} &nbsp;•&nbsp; <strong>IP:</strong> {identity?.primary_ip}
-            </div>
-            <div style={{ marginTop: 4, color: 'var(--muted)' }}>
-              Server: {snap.settings?.server_url}
             </div>
           </div>
           <p style={{ color: 'var(--text-sec)', lineHeight: 1.5, marginBottom: 16 }}>
@@ -542,7 +557,8 @@ export default function App() {
 
   const shiftTargetSec = 9 * 3600;
   const activePct = Math.min(100, (Number(snap.daily_active_seconds || 0) / shiftTargetSec) * 100);
-  const idlePct = Math.min(100 - activePct, (Number(snap.daily_idle_seconds || 0) / shiftTargetSec) * 100);
+  const renderPct = Math.min(100 - activePct, (Number(snap.daily_render_seconds || 0) / shiftTargetSec) * 100);
+  const idlePct = Math.min(100 - activePct - renderPct, (Number(snap.daily_idle_seconds || 0) / shiftTargetSec) * 100);
 
   return (
     <div className="app-shell">
@@ -590,27 +606,9 @@ export default function App() {
         <div className="sidebar-footer">
           <div className="sidebar-device-box">
             <div style={{ color: '#e2e8f0', fontWeight: 600 }}>{profile.role || 'Team Member'}</div>
+            <div>Branch: {profile.branch || 'Ahmedabad'}</div>
             <div>{identity?.pc_id}</div>
             <div>IP: {identity?.primary_ip}</div>
-            <div style={{ marginTop: 3, fontSize: 10, color: '#64748b', wordBreak: 'break-all' }}>
-              {snap.settings?.server_url || ''}
-            </div>
-          </div>
-
-          <div
-            className="switch-row"
-            onClick={async () => {
-              const next = await api.toggleAutoStart(!snap.auto_start_enabled);
-              setSnap(next);
-              showToast(`Windows Startup ${next.auto_start_enabled ? 'enabled' : 'disabled'}`);
-            }}
-            role="button"
-            tabIndex={0}
-          >
-            <span>Auto-Start on Boot</span>
-            <div className={`toggle-track ${snap.auto_start_enabled ? 'on' : ''}`}>
-              <div className="toggle-thumb" />
-            </div>
           </div>
 
           <button
@@ -642,24 +640,15 @@ export default function App() {
               <span className="pulse-dot" />
               {snap.tracker_state}
             </span>
-            {policy?.allow_render_mode !== false && (
-              <button
-                type="button"
-                className={`btn ${snap.render_mode_active ? 'btn-primary' : 'btn-secondary'}`}
-                onClick={async () => {
-                  const next = await api.toggleRenderMode(!snap.render_mode_active);
-                  setSnap(next);
-                  showToast(next.render_mode_active ? 'Render Mode ON — Idle paused' : 'Render Mode OFF');
-                }}
-                title="Keep workstation Active during long renders when mouse & keyboard are untouched"
-              >
-                {snap.render_mode_active ? 'Render Mode: ON' : 'Start Render Mode'}
-              </button>
-            )}
             <span className={`pill ${snap.online ? 'pill-success' : 'pill-warning'}`}>
               <span className="pulse-dot" />
               {snap.online ? 'Online' : 'Offline — Queued'}
             </span>
+            {snap.clock_tampered && (
+              <span className="pill pill-warning" title="PC system clock differs from studio server time — server time is enforced">
+                Server Clock Active
+              </span>
+            )}
             <span style={{ color: 'var(--muted)', fontSize: 12 }}>
               Queue: {snap.pending_queue} • Synced: {snap.last_sync_at || '-'}
             </span>
@@ -667,8 +656,13 @@ export default function App() {
               type="button"
               className="btn btn-secondary"
               onClick={async () => {
-                setSnap(await api.triggerSyncNow());
-                showToast('Synced with VPS');
+                const next = await api.triggerSyncNow();
+                setSnap(next);
+                showToast(
+                  next?.online
+                    ? 'Synced successfully'
+                    : `Offline — ${next?.pending_queue || 0} item(s) waiting in Queue`
+                );
               }}
             >
               Sync Now
@@ -698,11 +692,7 @@ export default function App() {
                 {snap.tracker_state === 'Rendering'
                   ? `CPU: ${snap.cpu_percent || 0}%${
                       snap.gpu_percent !== null && snap.gpu_percent !== undefined ? ` • GPU: ${snap.gpu_percent}%` : ''
-                    } • ${
-                      snap.render_mode_active
-                        ? 'Render Mode ON'
-                        : `Auto Render (>= ${policy?.render_cpu_threshold || 60}%)`
-                    } — Idle paused`
+                    } • Auto Render (>= ${policy?.render_cpu_threshold || 60}%) — Idle paused`
                   : snap.tracker_state === 'Lunch Break'
                   ? `Lunch Break (${lunchWindowLabel}) — Idle paused`
                   : `PC Login: ${todayLogin12Short || '-'} • Idle: ${policy?.idle_threshold_seconds}s (auto-checks render)`}
@@ -711,21 +701,25 @@ export default function App() {
             <div className="kpi-card">
               <div className="kpi-head">
                 <div className="kpi-label">Active Time Today</div>
-                <span className="pill pill-info">{(snap.daily_active_seconds / 3600).toFixed(2)}h</span>
+                <span className="pill pill-info">Active</span>
               </div>
-              <div className="kpi-value">{formatHms(snap.daily_active_seconds)}</div>
-              <div className="kpi-sub">
-                {(snap.daily_render_seconds || 0) > 0
-                  ? `Includes Render: ${formatHms(snap.daily_render_seconds)}`
-                  : 'Productive workstation activity'}
+              <div className="kpi-value">{formatDurationHms(snap.daily_active_seconds)}</div>
+              <div className="kpi-sub">Productive workstation activity</div>
+            </div>
+            <div className="kpi-card" style={{ borderTopColor: '#7c3aed' }}>
+              <div className="kpi-head">
+                <div className="kpi-label">Render Time Today</div>
+                <span className="pill pill-info">Render</span>
               </div>
+              <div className="kpi-value">{formatDurationHms(snap.daily_render_seconds || 0)}</div>
+              <div className="kpi-sub">Auto-detected render when idle (&gt;= {policy?.render_cpu_threshold || 60}%)</div>
             </div>
             <div className="kpi-card" style={{ borderTopColor: 'var(--warning)' }}>
               <div className="kpi-head">
                 <div className="kpi-label">Idle Time Today</div>
-                <span className="pill pill-warning">{(snap.daily_idle_seconds / 3600).toFixed(2)}h</span>
+                <span className="pill pill-warning">Idle</span>
               </div>
-              <div className="kpi-value">{formatHms(snap.daily_idle_seconds)}</div>
+              <div className="kpi-value">{formatDurationHms(snap.daily_idle_seconds)}</div>
               <div className="kpi-sub">Inactivity beyond {policy?.idle_threshold_seconds}s</div>
             </div>
           </div>
@@ -737,11 +731,12 @@ export default function App() {
                 Today&apos;s Tracking (Logged In: {todayLogin12Short || '-'} • Auto Close on PC Shutdown • Lunch {lunchWindowLabel})
               </div>
               <div style={{ fontSize: 11.5, color: 'var(--muted)' }}>
-                Active {activePct.toFixed(1)}% • Idle {idlePct.toFixed(1)}%
+                Active {activePct.toFixed(1)}% • Render {renderPct.toFixed(1)}% • Idle {idlePct.toFixed(1)}%
               </div>
             </div>
             <div className="progress-track">
               <div className="progress-active" style={{ width: `${activePct}%` }} />
+              <div className="progress-render" style={{ width: `${renderPct}%` }} />
               <div className="progress-idle" style={{ width: `${idlePct}%` }} />
             </div>
           </div>
@@ -1089,8 +1084,9 @@ export default function App() {
                       <th>PC Login Start</th>
                       <th>System Close</th>
                       <th>Status / Reason</th>
-                      <th>Active (min)</th>
-                      <th>Idle (min)</th>
+                      <th>Active Time</th>
+                      <th>Render Time</th>
+                      <th>Idle Time</th>
                       <th>Sync</th>
                     </tr>
                   </thead>
@@ -1105,15 +1101,9 @@ export default function App() {
                             {formatSessionReason(s.logout_reason)}
                           </span>
                         </td>
-                        <td>
-                          {(Number(s.active_seconds || 0) / 60).toFixed(1)}
-                          {Number(s.render_seconds || 0) > 0 && (
-                            <span className="pill pill-info" style={{ marginLeft: 6 }}>
-                              Render: {(Number(s.render_seconds) / 60).toFixed(1)}m
-                            </span>
-                          )}
-                        </td>
-                        <td>{(Number(s.idle_seconds || 0) / 60).toFixed(1)}</td>
+                        <td style={{ whiteSpace: 'nowrap' }}>{formatDurationHms(s.active_seconds)}</td>
+                        <td style={{ whiteSpace: 'nowrap' }}>{formatDurationHms(s.render_seconds)}</td>
+                        <td style={{ whiteSpace: 'nowrap' }}>{formatDurationHms(s.idle_seconds)}</td>
                         <td>
                           <span className={`pill ${s.sync_status === 'synced' ? 'pill-success' : 'pill-warning'}`}>
                             {s.sync_status || 'pending'}

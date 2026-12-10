@@ -37,6 +37,7 @@ class LocalEmployeeStore {
       screenshots: [],
       sync_queue: [],
     });
+    this._queueSeq = this.state.sync_queue.reduce((m, q) => Math.max(m, Number(q.seq || 0)), 0);
   }
 
   _persist() {
@@ -61,6 +62,7 @@ class LocalEmployeeStore {
     return readJsonSafe(this.profilePath, {
       employee_id: '',
       name: '',
+      branch: 'Ahmedabad',
       role: '',
       pc_id: '',
       hostname: '',
@@ -94,7 +96,6 @@ class LocalEmployeeStore {
       shift_cutoff_time: String(src.shift_cutoff_time || DEFAULT_POLICY.shift_cutoff_time),
       lunch_start_time: String(src.lunch_start_time || DEFAULT_POLICY.lunch_start_time),
       lunch_end_time: String(src.lunch_end_time || DEFAULT_POLICY.lunch_end_time),
-      allow_render_mode: Boolean(src.allow_render_mode ?? DEFAULT_POLICY.allow_render_mode),
       render_cpu_threshold: Math.min(98, Math.max(0, Number(src.render_cpu_threshold ?? DEFAULT_POLICY.render_cpu_threshold))),
     };
   }
@@ -110,18 +111,21 @@ class LocalEmployeeStore {
   }
 
   enqueue(entityType, payload) {
-    const exists = this.state.sync_queue.find(
-      (q) => q.entity_type === entityType && q.key === (payload.session_id || payload.record_id || payload.screenshot_id || payload.work_date)
-    );
     const key = payload.session_id || payload.record_id || payload.screenshot_id || payload.work_date;
+    const exists = this.state.sync_queue.find(
+      (q) => q.entity_type === entityType && q.key === key
+    );
+    this._queueSeq += 1;
     if (exists) {
       exists.payload = payload;
+      exists.seq = this._queueSeq;
       exists.updated_at = nowIsoSeconds();
     } else {
       this.state.sync_queue.push({
         id: `${entityType}:${key}`,
         entity_type: entityType,
         key,
+        seq: this._queueSeq,
         payload,
         updated_at: nowIsoSeconds(),
       });
@@ -324,7 +328,7 @@ class LocalEmployeeStore {
       .slice(0, limit);
   }
 
-  flushBatchSyncAck(syncedSessions, syncedActivity, syncedRecords) {
+  flushBatchSyncAck(syncedSessions, syncedActivity, syncedRecords, ackSeqById = null) {
     const sessIds = new Set(syncedSessions.map((s) => s.session_id));
     const actDates = new Set(syncedActivity.map((a) => `${a.employee_id}|${a.work_date}`));
     const recIds = new Set(syncedRecords.map((r) => r.record_id));
@@ -336,6 +340,10 @@ class LocalEmployeeStore {
     }
 
     this.state.sync_queue = this.state.sync_queue.filter((q) => {
+      const ackSeq = ackSeqById && q.id in ackSeqById ? ackSeqById[q.id] : null;
+      if (ackSeq !== null && Number(q.seq || 0) > Number(ackSeq || 0)) {
+        return true;
+      }
       if (q.entity_type === 'session' && sessIds.has(q.key)) return false;
       if (q.entity_type === 'activity_daily' && (actDates.has(`${q.payload?.employee_id}|${q.key}`) || actDates.has(q.key))) return false;
       if (q.entity_type === 'work_record' && (recIds.has(q.key) || recIds.has(q.payload?.record_id))) return false;
@@ -345,19 +353,19 @@ class LocalEmployeeStore {
   }
 
   getQueuedBatch() {
-    const sessions = this.state.sync_queue
-      .filter((q) => q.entity_type === 'session')
-      .map((q) => q.payload);
-    const activity_daily = this.state.sync_queue
-      .filter((q) => q.entity_type === 'activity_daily')
-      .map((q) => q.payload);
-    const work_records = this.state.sync_queue
-      .filter((q) => q.entity_type === 'work_record')
-      .map((q) => q.payload);
-    const screenshots = this.state.sync_queue
-      .filter((q) => q.entity_type === 'screenshot')
-      .map((q) => q.payload);
-    return { sessions, activity_daily, work_records, screenshots };
+    const ackSeqById = {};
+    const sessions = [];
+    const activity_daily = [];
+    const work_records = [];
+    const screenshots = [];
+    for (const q of this.state.sync_queue) {
+      ackSeqById[q.id] = q.seq || 0;
+      if (q.entity_type === 'session') sessions.push(q.payload);
+      else if (q.entity_type === 'activity_daily') activity_daily.push(q.payload);
+      else if (q.entity_type === 'work_record') work_records.push(q.payload);
+      else if (q.entity_type === 'screenshot') screenshots.push(q.payload);
+    }
+    return { sessions, activity_daily, work_records, screenshots, ackSeqById };
   }
 
   persistNow() {

@@ -96,11 +96,40 @@ export function sanitizeUsername(username) {
   return cleaned || 'unknown_user';
 }
 
-export function nowIsoSeconds() {
-  const d = new Date();
+export function getStudioTimeZone() {
+  return process.env.STUDIO_TIMEZONE || 'Asia/Kolkata';
+}
+
+export function formatIsoInStudioZone(ms = Date.now(), timeZone = getStudioTimeZone()) {
+  const d = new Date(ms);
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(d);
+    const map = {};
+    for (const p of parts) {
+      if (p.type !== 'literal') map[p.type] = p.value;
+    }
+    if (map.year && map.month && map.day && map.hour && map.minute && map.second) {
+      return `${map.year}-${map.month}-${map.day}T${map.hour}:${map.minute}:${map.second}`;
+    }
+  } catch {
+    // Fallback to local time if invalid timezone env is configured
+  }
   const pad = (n) => String(n).padStart(2, '0');
   return (
     `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}` +
     `T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
   );
+}
+
+export function nowIsoSeconds() {
+  return formatIsoInStudioZone(Date.now());
 }

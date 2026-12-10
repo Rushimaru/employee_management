@@ -3,6 +3,7 @@ import {
   ADDITIONAL_ADMIN_EMAIL,
   ADMIN_EMAIL,
   ADMIN_PHONE,
+  BRANCHES,
   COMPANY_PHONE,
   DESIGNATIONS,
   REPORT_EMAILS,
@@ -22,9 +23,9 @@ const api = window.tripolyAdmin;
 const STATUS_OPTIONS = [
   { value: 'Completed', className: 'status-completed', pillClass: 'pill-ok' },
   { value: 'In Progress', className: 'status-progress', pillClass: 'pill-blue' },
+  { value: 'Not Started', className: 'status-leave', pillClass: 'pill-muted' },
+  { value: 'On Hold', className: 'status-half', pillClass: 'pill-warn' },
   { value: 'Blocked', className: 'status-blocked', pillClass: 'pill-danger' },
-  { value: 'On Leave', className: 'status-leave', pillClass: 'pill-warn' },
-  { value: 'Half Day', className: 'status-half', pillClass: 'pill-muted' },
 ];
 
 const POLICY_PRESETS = [
@@ -152,7 +153,6 @@ function normalizePolicy(raw) {
     shift_cutoff_time: String(src.shift_cutoff_time || '19:00'),
     lunch_start_time: String(src.lunch_start_time || '13:30'),
     lunch_end_time: String(src.lunch_end_time || '14:30'),
-    allow_render_mode: Boolean(src.allow_render_mode ?? true),
     render_cpu_threshold: Math.max(20, Math.min(95, Number.parseInt(src.render_cpu_threshold ?? 60, 10) || 60)),
   };
 }
@@ -205,7 +205,7 @@ function SplitAuthLayout({ subtitle, children }) {
             <div className="auth-feature-item">✓ One-click PC ID approvals &amp; workstation revocation</div>
             <div className="auth-feature-item">✓ Seconds-granular global &amp; per-employee policies</div>
             <div className="auth-feature-item">✓ Multi-project daily logs with Calendar &amp; Watch pickers</div>
-            <div className="auth-feature-item">✓ VPS Screenshot Gallery &amp; Master Excel generation</div>
+            <div className="auth-feature-item">✓ Cloud Screenshot Gallery &amp; Master Excel generation</div>
           </div>
         </div>
         <div style={{ fontSize: 12, color: '#94a3b8' }}>
@@ -244,16 +244,17 @@ export default function App() {
     shift_cutoff_time: '19:00',
     lunch_start_time: '13:30',
     lunch_end_time: '14:30',
-    allow_render_mode: true,
     render_cpu_threshold: 60,
   });
 
   // Page 1: Approvals
   const [reqSearch, setReqSearch] = useState('');
   const [reqFilter, setReqFilter] = useState('all');
+  const [reqBranch, setReqBranch] = useState('all');
 
   // Page 2: Employees & Work Data
   const [empSearch, setEmpSearch] = useState('');
+  const [empBranch, setEmpBranch] = useState('all');
   const [selectedEmpId, setSelectedEmpId] = useState('');
   const [empDetailTab, setEmpDetailTab] = useState('work');
   const [empSubDate, setEmpSubDate] = useState('');
@@ -264,10 +265,12 @@ export default function App() {
   const [deleteConfirmModal, setDeleteConfirmModal] = useState(null);
 
   // Page 4: Sessions
+  const [sessBranch, setSessBranch] = useState('all');
   const [sessDate, setSessDate] = useState(todayIso());
   const [sessEmpId, setSessEmpId] = useState('');
 
   // Page 5: Screenshots
+  const [shotBranch, setShotBranch] = useState('all');
   const [shotDate, setShotDate] = useState(todayIso());
   const [shotEmpId, setShotEmpId] = useState('');
   const [shotViewMode, setShotViewMode] = useState('grid');
@@ -278,6 +281,7 @@ export default function App() {
 
   // Page 6: Reports & Excel
   const [excelDir, setExcelDir] = useState('');
+  const [repBranch, setRepBranch] = useState('all');
   const [repDate, setRepDate] = useState(todayIso());
   const [repEmpName, setRepEmpName] = useState('All Employees');
   const [repText, setRepText] = useState('');
@@ -381,8 +385,9 @@ export default function App() {
     const rejectedCnt = employees.filter((e) => e.approval_status === 'rejected').length;
     const disabledCnt = employees.filter((e) => e.approval_status === 'disabled').length;
     const todaySess = sessions.filter((s) => s.work_date === today);
-    const actH = todaySess.reduce((acc, s) => acc + Number(s.active_seconds || 0), 0) / 3600;
-    const idleH = todaySess.reduce((acc, s) => acc + Number(s.idle_seconds || 0), 0) / 3600;
+    const actSec = todaySess.reduce((acc, s) => acc + Number(s.active_seconds || 0), 0);
+    const renderSec = todaySess.reduce((acc, s) => acc + Number(s.render_seconds || 0), 0);
+    const idleSec = todaySess.reduce((acc, s) => acc + Number(s.idle_seconds || 0), 0);
     const todayShots = screenshots.filter((sh) => sh.work_date === today).length;
     const pendingDeleteCnt = records.filter((r) => r.delete_status === 'pending_delete').length;
     return {
@@ -392,8 +397,9 @@ export default function App() {
       rejectedCnt,
       disabledCnt,
       todaySessCount: todaySess.length,
-      actH,
-      idleH,
+      actSec,
+      renderSec,
+      idleSec,
       todayShots,
     };
   }, [employees, sessions, screenshots, records]);
@@ -402,6 +408,14 @@ export default function App() {
     () => records.filter((r) => r.delete_status === 'pending_delete'),
     [records]
   );
+
+  const empBranchMap = useMemo(() => {
+    const map = new Map();
+    for (const e of employees) {
+      map.set(e.employee_id, e.branch || 'Ahmedabad');
+    }
+    return map;
+  }, [employees]);
 
   const filteredRequests = useMemo(() => {
     const q = reqSearch.trim().toLowerCase();
@@ -415,21 +429,58 @@ export default function App() {
       .filter((e) => {
         const st = String(e.approval_status || '').toLowerCase();
         if (reqFilter !== 'all' && st !== reqFilter) return false;
+        if (reqBranch !== 'all' && (e.branch || 'Ahmedabad') !== reqBranch) return false;
         if (!q) return true;
-        return `${e.name || ''} ${e.pc_id || ''} ${e.hostname || ''} ${e.last_ip || ''}`
+        return `${e.name || ''} ${e.branch || 'Ahmedabad'} ${e.pc_id || ''} ${e.hostname || ''} ${e.last_ip || ''}`
           .toLowerCase()
           .includes(q);
       });
-  }, [employees, reqSearch, reqFilter]);
+  }, [employees, reqSearch, reqFilter, reqBranch]);
+
+  const empPageEmployees = useMemo(() => {
+    const sorted = [...employees].sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+    if (empBranch === 'all') return sorted;
+    return sorted.filter((e) => (e.branch || 'Ahmedabad') === empBranch);
+  }, [employees, empBranch]);
+
+  const sessBranchEmployees = useMemo(() => {
+    const sorted = [...employees].sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+    if (sessBranch === 'all') return sorted;
+    return sorted.filter((e) => (e.branch || 'Ahmedabad') === sessBranch);
+  }, [employees, sessBranch]);
+
+  const visibleSessions = useMemo(() => {
+    if (sessBranch === 'all') return sessions;
+    return sessions.filter((s) => (empBranchMap.get(s.employee_id) || 'Ahmedabad') === sessBranch);
+  }, [sessions, sessBranch, empBranchMap]);
 
   const filteredEmployees = useMemo(() => {
     const q = empSearch.trim().toLowerCase();
     const sorted = [...employees].sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
-    if (!q) return sorted;
-    return sorted.filter((e) =>
-      `${e.name || ''} ${e.role || ''} ${e.pc_id || ''}`.toLowerCase().includes(q)
-    );
-  }, [employees, empSearch]);
+    return sorted.filter((e) => {
+      if (shotBranch !== 'all' && (e.branch || 'Ahmedabad') !== shotBranch) return false;
+      if (!q) return true;
+      return `${e.name || ''} ${e.branch || 'Ahmedabad'} ${e.role || ''} ${e.pc_id || ''}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [employees, empSearch, shotBranch]);
+
+  const visibleScreenshots = useMemo(() => {
+    if (shotBranch === 'all') return screenshots;
+    return screenshots.filter((sh) => (empBranchMap.get(sh.employee_id) || 'Ahmedabad') === shotBranch);
+  }, [screenshots, shotBranch, empBranchMap]);
+
+  const visibleAllScreenshots = useMemo(() => {
+    if (shotBranch === 'all') return allScreenshots;
+    return allScreenshots.filter((sh) => (empBranchMap.get(sh.employee_id) || 'Ahmedabad') === shotBranch);
+  }, [allScreenshots, shotBranch, empBranchMap]);
+
+  const repBranchEmployees = useMemo(() => {
+    const sorted = [...employees].sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+    if (repBranch === 'all') return sorted;
+    return sorted.filter((e) => (e.branch || 'Ahmedabad') === repBranch);
+  }, [employees, repBranch]);
 
   const selectedEmployee = useMemo(
     () => (selectedEmpId ? employees.find((e) => e.employee_id === selectedEmpId) || null : null),
@@ -439,7 +490,11 @@ export default function App() {
   const selectedEmpRecords = useMemo(() => {
     const q = recordSearch.trim().toLowerCase();
     return records.filter((r) => {
-      if (selectedEmployee && r.employee_id !== selectedEmployee.employee_id) return false;
+      if (selectedEmployee) {
+        if (r.employee_id !== selectedEmployee.employee_id) return false;
+      } else if (empBranch !== 'all') {
+        if ((empBranchMap.get(r.employee_id) || 'Ahmedabad') !== empBranch) return false;
+      }
       if (empSubDate && r.work_date !== empSubDate) return false;
       if (recordStatusFilter !== 'all' && r.status !== recordStatusFilter) return false;
       if (!q) return true;
@@ -447,40 +502,50 @@ export default function App() {
         .toLowerCase()
         .includes(q);
     });
-  }, [records, selectedEmployee, empSubDate, recordStatusFilter, recordSearch]);
+  }, [records, selectedEmployee, empBranch, empBranchMap, empSubDate, recordStatusFilter, recordSearch]);
 
   const selectedEmpSessions = useMemo(() => {
     return allSessions.filter((s) => {
-      if (selectedEmployee && s.employee_id !== selectedEmployee.employee_id) return false;
+      if (selectedEmployee) {
+        if (s.employee_id !== selectedEmployee.employee_id) return false;
+      } else if (empBranch !== 'all') {
+        if ((empBranchMap.get(s.employee_id) || 'Ahmedabad') !== empBranch) return false;
+      }
       if (empSubDate && s.work_date !== empSubDate) return false;
       return true;
     });
-  }, [allSessions, selectedEmployee, empSubDate]);
+  }, [allSessions, selectedEmployee, empBranch, empBranchMap, empSubDate]);
 
   const selectedEmpScreenshots = useMemo(() => {
     return allScreenshots.filter((sh) => {
-      if (selectedEmployee && sh.employee_id !== selectedEmployee.employee_id) return false;
+      if (selectedEmployee) {
+        if (sh.employee_id !== selectedEmployee.employee_id) return false;
+      } else if (empBranch !== 'all') {
+        if ((empBranchMap.get(sh.employee_id) || 'Ahmedabad') !== empBranch) return false;
+      }
       if (empSubDate && sh.work_date !== empSubDate) return false;
       return true;
     });
-  }, [allScreenshots, selectedEmployee, empSubDate]);
+  }, [allScreenshots, selectedEmployee, empBranch, empBranchMap, empSubDate]);
 
   const selectedEmpStats = useMemo(() => {
-    const actH = selectedEmpSessions.reduce((acc, s) => acc + Number(s.active_seconds || 0), 0) / 3600;
-    const idleH = selectedEmpSessions.reduce((acc, s) => acc + Number(s.idle_seconds || 0), 0) / 3600;
+    const actSec = selectedEmpSessions.reduce((acc, s) => acc + Number(s.active_seconds || 0), 0);
+    const renderSec = selectedEmpSessions.reduce((acc, s) => acc + Number(s.render_seconds || 0), 0);
+    const idleSec = selectedEmpSessions.reduce((acc, s) => acc + Number(s.idle_seconds || 0), 0);
     return {
       recCount: selectedEmpRecords.length,
       sessCount: selectedEmpSessions.length,
       shotCount: selectedEmpScreenshots.length,
-      actH,
-      idleH,
+      actSec,
+      renderSec,
+      idleSec,
     };
   }, [selectedEmpRecords, selectedEmpSessions, selectedEmpScreenshots]);
 
   useEffect(() => {
     let targetList = [];
     if (activePage === 'screenshots' && shotViewMode === 'grid') {
-      targetList = screenshots.slice(0, 24);
+      targetList = visibleScreenshots.slice(0, 24);
     } else if (activePage === 'employees' && empDetailTab === 'screenshots') {
       targetList = selectedEmpScreenshots.slice(0, 24);
     }
@@ -504,11 +569,11 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [activePage, shotViewMode, screenshots, empDetailTab, selectedEmpScreenshots, shotThumbs]);
+  }, [activePage, shotViewMode, visibleScreenshots, empDetailTab, selectedEmpScreenshots, shotThumbs]);
 
   const activeLightboxPool = useMemo(
-    () => (activePage === 'employees' ? selectedEmpScreenshots : screenshots),
-    [activePage, selectedEmpScreenshots, screenshots]
+    () => (activePage === 'employees' ? selectedEmpScreenshots : visibleScreenshots),
+    [activePage, selectedEmpScreenshots, visibleScreenshots]
   );
 
   const selectedShotIndex = useMemo(
@@ -607,45 +672,6 @@ export default function App() {
 
           <form onSubmit={handleAuthSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <div className="field">
-              <label>Server URL</label>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <input
-                  style={{ flex: 1 }}
-                  value={serverUrl}
-                  onChange={(e) => setServerUrl(e.target.value)}
-                  required
-                />
-                <button type="button" className="btn btn-ghost" onClick={() => handleCheckServer()}>
-                  Check
-                </button>
-              </div>
-              <div className="filter-pills-row" style={{ marginTop: 4 }}>
-                <button
-                  type="button"
-                  className={`filter-pill ${serverUrl === 'http://127.0.0.1:8000' ? 'active' : ''}`}
-                  onClick={() => {
-                    const local = 'http://127.0.0.1:8000';
-                    setServerUrl(local);
-                    handleCheckServer(local);
-                  }}
-                >
-                  Local Test (127.0.0.1:8000)
-                </button>
-                <button
-                  type="button"
-                  className={`filter-pill ${serverUrl === 'https://employee-api.theboxsync.com' ? 'active' : ''}`}
-                  onClick={() => {
-                    const vps = 'https://employee-api.theboxsync.com';
-                    setServerUrl(vps);
-                    handleCheckServer(vps);
-                  }}
-                >
-                  Live VPS
-                </button>
-              </div>
-            </div>
-
-            <div className="field">
               <label>{adminConfigured ? 'Admin Password' : 'New Password'}</label>
               <input
                 type="password"
@@ -738,6 +764,7 @@ export default function App() {
     setEditEmpModal({
       employee_id: emp.employee_id,
       name: emp.name || '',
+      branch: emp.branch || 'Ahmedabad',
       role: emp.role || DESIGNATIONS[0],
       pc_id: emp.pc_id || '',
       useOverride: Boolean(emp.policy_override),
@@ -786,15 +813,19 @@ export default function App() {
     }
   };
 
-  const loadScreenshots = async (dateVal = shotDate, empIdVal = shotEmpId) => {
+  const loadScreenshots = async (dateVal = shotDate, empIdVal = shotEmpId, branchVal = shotBranch) => {
     setShotDate(dateVal);
     setShotEmpId(empIdVal);
     try {
       const list = await api.listScreenshots({ workDate: String(dateVal || '').trim(), employeeId: empIdVal || '' });
       setScreenshots(list);
-      if (list.length > 0 && !list.some((s) => s.screenshot_id === selectedShotId)) {
-        setSelectedShotId(list[0].screenshot_id);
-      } else if (list.length === 0) {
+      const branchFiltered =
+        branchVal === 'all'
+          ? list
+          : list.filter((s) => (empBranchMap.get(s.employee_id) || 'Ahmedabad') === branchVal);
+      if (branchFiltered.length > 0 && !branchFiltered.some((s) => s.screenshot_id === selectedShotId)) {
+        setSelectedShotId(branchFiltered[0].screenshot_id);
+      } else if (branchFiltered.length === 0) {
         setSelectedShotId('');
       }
     } catch (err) {
@@ -811,20 +842,31 @@ export default function App() {
     ]);
     const recList = records.filter((r) => r.work_date === repDate && (!empId || r.employee_id === empId));
 
+    const scopeLabel = emp
+      ? emp.name
+      : repBranch !== 'all'
+      ? `${repBranch} Branch (All Employees)`
+      : 'All Employees';
+
     const lines = [
       'TRIPOLY STUDIO — DAILY ATTENDANCE, IDLE & WORK REPORT',
-      `Date: ${formatDateDmy(repDate)} | Scope: ${repEmpName}`,
+      `Date: ${formatDateDmy(repDate)} | Scope: ${scopeLabel}`,
       '='.repeat(74),
     ];
-    const targetEmps = emp ? [emp] : [...employees].sort((a, b) => String(a.name).localeCompare(String(b.name)));
+    const targetEmps = emp
+      ? [emp]
+      : [...employees]
+          .filter((e) => repBranch === 'all' || (e.branch || 'Ahmedabad') === repBranch)
+          .sort((a, b) => String(a.name).localeCompare(String(b.name)));
     for (const e of targetEmps) {
       const eSess = sessList.filter((s) => s.employee_id === e.employee_id);
       const eRecs = recList.filter((r) => r.employee_id === e.employee_id);
       const eShots = shotList.filter((sh) => sh.employee_id === e.employee_id);
-      const actH = (eSess.reduce((a, s) => a + Number(s.active_seconds || 0), 0) / 3600).toFixed(2);
-      const idleH = (eSess.reduce((a, s) => a + Number(s.idle_seconds || 0), 0) / 3600).toFixed(2);
-      lines.push(`EMPLOYEE: ${e.name} (${e.role || '-'}) | PC: ${e.pc_id}`);
-      lines.push(`Sessions: ${eSess.length} | Active: ${actH}h | Idle: ${idleH}h | Screenshots: ${eShots.length}`);
+      const actSec = eSess.reduce((a, s) => a + Number(s.active_seconds || 0), 0);
+      const rndSec = eSess.reduce((a, s) => a + Number(s.render_seconds || 0), 0);
+      const idleSec = eSess.reduce((a, s) => a + Number(s.idle_seconds || 0), 0);
+      lines.push(`EMPLOYEE: ${e.name} (${e.role || '-'}) | Branch: ${e.branch || 'Ahmedabad'} | PC: ${e.pc_id}`);
+      lines.push(`Sessions: ${eSess.length} | Active: ${fmtDuration(actSec)} | Render: ${fmtDuration(rndSec)} | Idle: ${fmtDuration(idleSec)} | Screenshots: ${eShots.length}`);
       for (const s of eSess) {
         lines.push(`  - Login: ${formatDateTimeDmy(s.login_at)} | System Close: ${s.logout_at ? formatDateTimeDmy(s.logout_at) : 'Active'} (${formatSessionReason(s.logout_reason)})`);
       }
@@ -879,12 +921,6 @@ export default function App() {
         </nav>
 
         <div className="sidebar-foot">
-          <div className="server-chip">
-            <div style={{ fontSize: 10, color: '#94a3b8', textTransform: 'uppercase', fontWeight: 700 }}>
-              Connected Server
-            </div>
-            <div style={{ marginTop: 2 }}>{serverUrl}</div>
-          </div>
           <button
             type="button"
             className="sidebar-btn"
@@ -917,7 +953,7 @@ export default function App() {
           <div className="topbar-right">
             <span className="pill pill-ok">
               <span className="pulse-dot" />
-              VPS Connected
+              Connected
             </span>
             <span className="pill pill-blue">
               Shift: {policy.shift_start_time || '09:30'}–{policy.shift_cutoff_time || '19:00'} •{' '}
@@ -977,8 +1013,8 @@ export default function App() {
                 <span className="kpi-label">Tracked Hours Today</span>
                 <span className="pill pill-blue">{kpis.todaySessCount} sessions</span>
               </div>
-              <div className="kpi-value">{kpis.actH.toFixed(1)} hrs</div>
-              <div className="kpi-sub">Idle today: {kpis.idleH.toFixed(1)} hrs →</div>
+              <div className="kpi-value" style={{ fontSize: 22 }}>{fmtDuration(kpis.actSec)}</div>
+              <div className="kpi-sub">Render: {fmtDuration(kpis.renderSec)} • Idle: {fmtDuration(kpis.idleSec)} →</div>
             </button>
 
             <button
@@ -988,7 +1024,7 @@ export default function App() {
             >
               <div className="kpi-top">
                 <span className="kpi-label">Captures Today</span>
-                <span className="pill pill-muted">VPS Storage</span>
+                <span className="pill pill-muted">Cloud Storage</span>
               </div>
               <div className="kpi-value">{kpis.todayShots}</div>
               <div className="kpi-sub">Open Screenshot Gallery →</div>
@@ -1005,12 +1041,26 @@ export default function App() {
                     Click quick actions on any row to Approve, Reject, or Disable a PC ID immediately.
                   </div>
                 </div>
-                <input
-                  placeholder="Search name, PC ID, IP..."
-                  style={{ width: 250 }}
-                  value={reqSearch}
-                  onChange={(e) => setReqSearch(e.target.value)}
-                />
+                <div className="action-row">
+                  <select
+                    style={{ width: 155 }}
+                    value={reqBranch}
+                    onChange={(e) => setReqBranch(e.target.value)}
+                  >
+                    <option value="all">All Branches</option>
+                    {BRANCHES.map((b) => (
+                      <option key={b} value={b}>
+                        {b}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    placeholder="Search name, PC ID, IP..."
+                    style={{ width: 230 }}
+                    value={reqSearch}
+                    onChange={(e) => setReqSearch(e.target.value)}
+                  />
+                </div>
               </div>
 
               <div className="toolbar" style={{ marginBottom: 14 }}>
@@ -1040,6 +1090,7 @@ export default function App() {
                   <thead>
                     <tr>
                       <th>Employee</th>
+                      <th>Branch</th>
                       <th>Designation</th>
                       <th>PC ID</th>
                       <th>Hostname / IP</th>
@@ -1053,6 +1104,9 @@ export default function App() {
                     {filteredRequests.map((e) => (
                       <tr key={e.employee_id}>
                         <td style={{ fontWeight: 700 }}>{e.name}</td>
+                        <td>
+                          <span className="pill pill-muted">{e.branch || 'Ahmedabad'}</span>
+                        </td>
                         <td>{e.role || '-'}</td>
                         <td>
                           <code>{e.pc_id}</code>
@@ -1108,7 +1162,7 @@ export default function App() {
                     ))}
                     {filteredRequests.length === 0 && (
                       <tr>
-                        <td colSpan={8} style={{ textAlign: 'center', padding: 28, color: 'var(--muted)' }}>
+                        <td colSpan={9} style={{ textAlign: 'center', padding: 28, color: 'var(--muted)' }}>
                           No workstations match this filter.
                         </td>
                       </tr>
@@ -1188,31 +1242,95 @@ export default function App() {
           {activePage === 'employees' && (
             <div className="emp-detail-stack">
               <div className="card">
-                <div className="card-header" style={{ marginBottom: 14 }}>
-                  <div>
-                    <h2 className="card-title">
-                      {selectedEmployee ? `${selectedEmployee.name} — Work & Activity` : 'Employees & Work Directory'}
-                    </h2>
-                    <div className="card-sub">
-                      Select an employee and date to inspect daily work details, sessions, and screenshots.
+                <div className="emp-header-row">
+                  {selectedEmployee ? (
+                    <div className="emp-identity">
+                      <div className="emp-avatar">
+                        {String(selectedEmployee.name || 'E')
+                          .split(/\s+/)
+                          .slice(0, 2)
+                          .map((w) => w[0]?.toUpperCase() || '')
+                          .join('')}
+                      </div>
+                      <div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          <h2 className="card-title" style={{ fontSize: 17 }}>
+                            {selectedEmployee.name}
+                          </h2>
+                          <span className={`pill ${getApprovalPill(selectedEmployee.approval_status)}`}>
+                            {String(selectedEmployee.approval_status || '').toUpperCase()}
+                          </span>
+                          <span
+                            className={`pill ${
+                              selectedEmployee.policy_override ? 'pill-blue' : 'pill-muted'
+                            }`}
+                          >
+                            {selectedEmployee.policy_override
+                              ? `Custom (${selectedEmployee.policy_override.idle_threshold_seconds || 60}s idle / ${
+                                  selectedEmployee.policy_override.screenshot_interval_seconds ?? 600
+                                }s shot)`
+                              : 'Global Policy'}
+                          </span>
+                        </div>
+                        <div className="card-sub">
+                          {selectedEmployee.role || 'Team Member'} • {selectedEmployee.branch || 'Ahmedabad'} • PC: <code>{selectedEmployee.pc_id}</code> • IP:{' '}
+                          {selectedEmployee.last_ip || '-'}
+                        </div>
+                      </div>
                     </div>
-                  </div>
+                  ) : (
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <h2 className="card-title">All Employees ({empPageEmployees.length})</h2>
+                        {empBranch !== 'all' && <span className="pill pill-muted">Branch: {empBranch}</span>}
+                        <span className="pill pill-blue">
+                          {empSubDate ? `Date: ${formatDateDmy(empSubDate)}` : 'All Dates'}
+                        </span>
+                      </div>
+                      <div className="card-sub">
+                        Filter by branch, employee, or date, inspect daily work details, and export reports.
+                      </div>
+                    </div>
+                  )}
+
                   <div className="action-row">
                     <select
-                      style={{ width: 200 }}
+                      style={{ width: 145 }}
+                      value={empBranch}
+                      onChange={(e) => {
+                        const nextBranch = e.target.value;
+                        setEmpBranch(nextBranch);
+                        if (
+                          nextBranch !== 'all' &&
+                          selectedEmpId &&
+                          (empBranchMap.get(selectedEmpId) || 'Ahmedabad') !== nextBranch
+                        ) {
+                          setSelectedEmpId('');
+                        }
+                      }}
+                    >
+                      <option value="all">All Branches</option>
+                      {BRANCHES.map((b) => (
+                        <option key={b} value={b}>
+                          {b}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      style={{ width: 175 }}
                       value={selectedEmpId}
                       onChange={(e) => setSelectedEmpId(e.target.value)}
                     >
                       <option value="">All Employees</option>
-                      {filteredEmployees.map((e) => (
+                      {empPageEmployees.map((e) => (
                         <option key={e.employee_id} value={e.employee_id}>
                           {e.name}
                         </option>
                       ))}
                     </select>
-                    <DatePickerInput value={empSubDate} onChange={setEmpSubDate} width={155} />
+                    <DatePickerInput value={empSubDate} onChange={setEmpSubDate} width={150} />
                     <button type="button" className="btn btn-primary btn-sm" onClick={() => refreshAll()}>
-                      Apply Filter
+                      Apply
                     </button>
                     <button type="button" className="btn btn-ghost btn-sm" onClick={() => setEmpSubDate(todayIso())}>
                       Today
@@ -1228,61 +1346,10 @@ export default function App() {
 
                 {employees.length > 0 ? (
                   <>
-                    <div className="emp-header-row">
-                      {selectedEmployee ? (
-                        <div className="emp-identity">
-                          <div className="emp-avatar">
-                            {String(selectedEmployee.name || 'E')
-                              .split(/\s+/)
-                              .slice(0, 2)
-                              .map((w) => w[0]?.toUpperCase() || '')
-                              .join('')}
-                          </div>
-                          <div>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                              <h2 className="card-title" style={{ fontSize: 17 }}>
-                                {selectedEmployee.name}
-                              </h2>
-                              <span className={`pill ${getApprovalPill(selectedEmployee.approval_status)}`}>
-                                {String(selectedEmployee.approval_status || '').toUpperCase()}
-                              </span>
-                              <span
-                                className={`pill ${
-                                  selectedEmployee.policy_override ? 'pill-blue' : 'pill-muted'
-                                }`}
-                              >
-                                {selectedEmployee.policy_override
-                                  ? `Custom (${selectedEmployee.policy_override.idle_threshold_seconds || 60}s idle / ${
-                                      selectedEmployee.policy_override.screenshot_interval_seconds ?? 600
-                                    }s shot)`
-                                  : 'Global Policy'}
-                              </span>
-                            </div>
-                            <div className="card-sub">
-                              {selectedEmployee.role || 'Team Member'} • PC: <code>{selectedEmployee.pc_id}</code> • IP:{' '}
-                              {selectedEmployee.last_ip || '-'}
-                            </div>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="emp-identity">
-                          <div className="emp-avatar">ALL</div>
-                          <div>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                              <h2 className="card-title" style={{ fontSize: 17 }}>
-                                All Employees ({filteredEmployees.length})
-                              </h2>
-                              <span className="pill pill-blue">
-                                {empSubDate ? `Date: ${formatDateDmy(empSubDate)}` : 'All Dates'}
-                              </span>
-                            </div>
-                            <div className="card-sub">
-                              Pick an employee from the dropdown above to inspect or export individual workbooks.
-                            </div>
-                          </div>
-                        </div>
-                      )}
-
+                    <div className="toolbar" style={{ marginTop: 12 }}>
+                      <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+                        Double-click any work row below to inspect or edit complete details.
+                      </div>
                       <div className="action-row">
                         {selectedEmployee && (
                           <button
@@ -1297,7 +1364,7 @@ export default function App() {
                           type="button"
                           className="btn btn-primary btn-sm"
                           onClick={() =>
-                            openWorkModal(selectedEmployee?.employee_id || filteredEmployees[0]?.employee_id)
+                            openWorkModal(selectedEmployee?.employee_id || empPageEmployees[0]?.employee_id)
                           }
                         >
                           + Work Entry
@@ -1373,9 +1440,21 @@ export default function App() {
                         <div className="emp-mini-val">{selectedEmpStats.sessCount}</div>
                       </div>
                       <div className="emp-mini-tile">
-                        <div className="emp-mini-label">Active / Idle Time</div>
-                        <div className="emp-mini-val" style={{ fontSize: 15 }}>
-                          {selectedEmpStats.actH.toFixed(1)}h / {selectedEmpStats.idleH.toFixed(1)}h
+                        <div className="emp-mini-label">Active Time</div>
+                        <div className="emp-mini-val" style={{ color: '#15803d' }}>
+                          {fmtDuration(selectedEmpStats.actSec)}
+                        </div>
+                      </div>
+                      <div className="emp-mini-tile">
+                        <div className="emp-mini-label">Render Time</div>
+                        <div className="emp-mini-val" style={{ color: '#6d28d9' }}>
+                          {fmtDuration(selectedEmpStats.renderSec)}
+                        </div>
+                      </div>
+                      <div className="emp-mini-tile">
+                        <div className="emp-mini-label">Idle Time</div>
+                        <div className="emp-mini-val" style={{ color: '#b45309' }}>
+                          {fmtDuration(selectedEmpStats.idleSec)}
                         </div>
                       </div>
                       <div className="emp-mini-tile">
@@ -1447,15 +1526,11 @@ export default function App() {
                               {!selectedEmployee && <th>Employee</th>}
                               <th>Date</th>
                               <th>Project(s)</th>
-                              <th>Project Start</th>
-                              <th>Completed At</th>
-                              <th>Office In</th>
-                              <th>Desktop Start</th>
-                              <th>System Exit</th>
-                              <th>Lunch Time</th>
-                              <th>Hrs</th>
+                              <th>Start Date &amp; Time</th>
+                              <th>End Date &amp; Time</th>
                               <th>Status</th>
                               <th>Task / Progress</th>
+                              <th>Remarks</th>
                               <th>Action</th>
                             </tr>
                           </thead>
@@ -1465,6 +1540,7 @@ export default function App() {
                               return (
                                 <tr
                                   key={r.record_id || `${r.employee_id}_${r.work_date}`}
+                                  style={{ cursor: 'pointer' }}
                                   onDoubleClick={() => openWorkModal(r.employee_id, r)}
                                 >
                                   {!selectedEmployee && (
@@ -1473,11 +1549,11 @@ export default function App() {
                                     </td>
                                   )}
                                   <td style={{ whiteSpace: 'nowrap' }}>{formatDateDmy(r.work_date)}</td>
-                                  <td>
+                                  <td style={{ minWidth: 140 }}>
                                     {projList.length > 0 ? (
                                       <div className="project-chips">
                                         {projList.map((p) => (
-                                          <span key={p} className="project-chip">
+                                          <span key={p} className="project-chip" title={p}>
                                             {p}
                                           </span>
                                         ))}
@@ -1492,14 +1568,7 @@ export default function App() {
                                   <td style={{ whiteSpace: 'nowrap' }}>
                                     {r.completed_at ? formatDateTimeDmy(r.completed_at) : '-'}
                                   </td>
-                                  <td>{r.office_in || '-'}</td>
-                                  <td>{r.desktop_in || '-'}</td>
-                                  <td>{r.system_out || '-'}</td>
                                   <td style={{ whiteSpace: 'nowrap' }}>
-                                    {r.lunch_time || '1:30 PM to 2:30 PM'}
-                                  </td>
-                                  <td>{r.work_hours ?? '-'}</td>
-                                  <td>
                                     <span className={`pill ${getStatusPillClass(r.status)}`}>
                                       {r.status || '-'}
                                     </span>
@@ -1511,12 +1580,24 @@ export default function App() {
                                       textOverflow: 'ellipsis',
                                       whiteSpace: 'nowrap',
                                     }}
+                                    title={r.task || ''}
                                   >
                                     {r.task || '-'}
                                   </td>
-                                  <td>
+                                  <td
+                                    style={{
+                                      maxWidth: 160,
+                                      overflow: 'hidden',
+                                      textOverflow: 'ellipsis',
+                                      whiteSpace: 'nowrap',
+                                    }}
+                                    title={r.remarks || ''}
+                                  >
+                                    {r.remarks || '-'}
+                                  </td>
+                                  <td style={{ whiteSpace: 'nowrap' }} onDoubleClick={(e) => e.stopPropagation()}>
                                     {r.delete_status === 'pending_delete' ? (
-                                      <div className="action-row">
+                                      <div className="action-row" style={{ flexWrap: 'nowrap' }}>
                                         <span className="pill pill-warn">Delete Requested</span>
                                         <button
                                           type="button"
@@ -1534,7 +1615,7 @@ export default function App() {
                                         </button>
                                       </div>
                                     ) : (
-                                      <div className="action-row">
+                                      <div className="action-row" style={{ flexWrap: 'nowrap' }}>
                                         <button
                                           type="button"
                                           className="btn btn-ghost btn-xs"
@@ -1558,7 +1639,7 @@ export default function App() {
                             })}
                             {selectedEmpRecords.length === 0 && (
                               <tr>
-                                <td colSpan={selectedEmployee ? 12 : 13} style={{ textAlign: 'center', padding: 28, color: 'var(--muted)' }}>
+                                <td colSpan={selectedEmployee ? 8 : 9} style={{ textAlign: 'center', padding: 28, color: 'var(--muted)' }}>
                                   No work records logged for {selectedEmployee ? selectedEmployee.name : 'this selection'}. Click &ldquo;+ Work Entry&rdquo; to add one.
                                 </td>
                               </tr>
@@ -1589,6 +1670,7 @@ export default function App() {
                               <th>System Close</th>
                               <th>Reason</th>
                               <th>Active Time</th>
+                              <th>Render Time</th>
                               <th>Idle Time</th>
                               <th>Activity Ratio</th>
                               <th>Shots</th>
@@ -1597,9 +1679,12 @@ export default function App() {
                           <tbody>
                             {selectedEmpSessions.map((s) => {
                               const act = Number(s.active_seconds || 0);
+                              const rnd = Number(s.render_seconds || 0);
                               const idle = Number(s.idle_seconds || 0);
-                              const tot = Math.max(1, act + idle);
-                              const pct = Math.round((act / tot) * 100);
+                              const tot = Math.max(1, act + rnd + idle);
+                              const actPct = Math.round((act / tot) * 100);
+                              const rndPct = Math.round((rnd / tot) * 100);
+                              const idlePct = Math.max(0, 100 - actPct - rndPct);
                               return (
                                 <tr key={s.session_id}>
                                   {!selectedEmployee && (
@@ -1614,25 +1699,24 @@ export default function App() {
                                   <td>
                                     <span className="pill pill-muted">{formatSessionReason(s.logout_reason)}</span>
                                   </td>
+                                  <td>{fmtDuration(act)}</td>
                                   <td>
-                                    {fmtDuration(act)}
-                                    {Number(s.render_seconds || 0) > 0 && (
-                                      <div>
-                                        <span className="pill pill-info" style={{ marginTop: 4 }}>
-                                          Render: {fmtDuration(s.render_seconds)}
-                                        </span>
-                                      </div>
+                                    {rnd > 0 ? (
+                                      <span className="pill pill-blue">{fmtDuration(rnd)}</span>
+                                    ) : (
+                                      fmtDuration(0)
                                     )}
                                   </td>
                                   <td>{fmtDuration(idle)}</td>
                                   <td>
                                     <div className="ratio-wrap">
                                       <div className="ratio-track">
-                                        <div className="ratio-active" style={{ width: `${pct}%` }} />
+                                        <div className="ratio-active" style={{ width: `${actPct}%` }} />
+                                        <div className="ratio-render" style={{ width: `${rndPct}%` }} />
                                       </div>
                                       <div className="ratio-labels">
-                                        <span>{pct}% active</span>
-                                        <span>{100 - pct}% idle</span>
+                                        <span>{actPct}% act • {rndPct}% rnd</span>
+                                        <span>{idlePct}% idle</span>
                                       </div>
                                     </div>
                                   </td>
@@ -1642,7 +1726,7 @@ export default function App() {
                             })}
                             {selectedEmpSessions.length === 0 && (
                               <tr>
-                                <td colSpan={selectedEmployee ? 9 : 10} style={{ textAlign: 'center', padding: 28, color: 'var(--muted)' }}>
+                                <td colSpan={selectedEmployee ? 10 : 11} style={{ textAlign: 'center', padding: 28, color: 'var(--muted)' }}>
                                   No sessions recorded for {selectedEmployee ? selectedEmployee.name : 'this selection'} in this date filter.
                                 </td>
                               </tr>
@@ -1895,7 +1979,7 @@ export default function App() {
                   </label>
                 </div>
 
-                <div className="field">
+                <div className="field full">
                   <label>Auto Render Check Threshold on Idle ({policy.render_cpu_threshold || 60}% CPU/GPU)</label>
                   <div className="range-row">
                     <input
@@ -1924,26 +2008,11 @@ export default function App() {
                     />
                   </div>
                 </div>
-
-                <div className="field">
-                  <label>Manual Render Mode Toggle (For GPU Renders)</label>
-                  <label className="toggle-line">
-                    <span>Allow employees to turn on Render Mode (prevents Idle during GPU renders)</span>
-                    <input
-                      type="checkbox"
-                      style={{ width: 17, height: 17 }}
-                      checked={Boolean(policy.allow_render_mode)}
-                      onChange={(e) =>
-                        setPolicy((p) => ({ ...p, allow_render_mode: e.target.checked }))
-                      }
-                    />
-                  </label>
-                </div>
               </div>
 
               <div className="toolbar">
                 <div className="card-sub">
-                  During Lunch Break ({policy.lunch_start_time || '13:30'}–{policy.lunch_end_time || '14:30'}), system idle or close does not add Idle time. When an employee goes Idle, the app auto-checks CPU &amp; NVIDIA GPU load: if &gt;= {policy.render_cpu_threshold || 60}% (or Render Mode is ON), it logs Render Time instead of Idle.
+                  During Lunch Break ({policy.lunch_start_time || '13:30'}–{policy.lunch_end_time || '14:30'}), system idle or close does not add Idle time. When an employee goes Idle, the app auto-checks CPU &amp; NVIDIA GPU load: if &gt;= {policy.render_cpu_threshold || 60}%, it logs Render Time instead of Idle.
                   {employees.some((e) => Boolean(e.policy_override)) && (
                     <span style={{ color: 'var(--warning)', fontWeight: 700, marginLeft: 8 }}>
                       ({employees.filter((e) => Boolean(e.policy_override)).length} employee(s) using custom override)
@@ -1971,14 +2040,13 @@ export default function App() {
                         shift_cutoff_time: String(policy.shift_cutoff_time || '19:00').trim(),
                         lunch_start_time: String(policy.lunch_start_time || '13:30').trim(),
                         lunch_end_time: String(policy.lunch_end_time || '14:30').trim(),
-                        allow_render_mode: Boolean(policy.allow_render_mode),
                         render_cpu_threshold: renderCpu,
                       });
                       const normSaved = normalizePolicy(saved);
                       setPolicy(normSaved);
                       if (saved.screenshot_interval_seconds === undefined || saved.screenshot_interval_seconds === null) {
                         showToast(
-                          `Server ${serverUrl} only saved minute-rounded timing. Update VPS server/ or switch Server URL to http://127.0.0.1:8000 for exact seconds.`,
+                          'Backend only saved minute-rounded timing. Update the backend server for exact seconds.',
                           true
                         );
                       } else {
@@ -2009,12 +2077,34 @@ export default function App() {
                 </div>
                 <div className="action-row">
                   <select
-                    style={{ width: 190 }}
+                    style={{ width: 145 }}
+                    value={sessBranch}
+                    onChange={(e) => {
+                      const nextBranch = e.target.value;
+                      setSessBranch(nextBranch);
+                      if (
+                        nextBranch !== 'all' &&
+                        sessEmpId &&
+                        (empBranchMap.get(sessEmpId) || 'Ahmedabad') !== nextBranch
+                      ) {
+                        loadSessions(sessDate, '');
+                      }
+                    }}
+                  >
+                    <option value="all">All Branches</option>
+                    {BRANCHES.map((b) => (
+                      <option key={b} value={b}>
+                        {b}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    style={{ width: 175 }}
                     value={sessEmpId}
                     onChange={(e) => loadSessions(sessDate, e.target.value)}
                   >
                     <option value="">All Employees</option>
-                    {employees.map((e) => (
+                    {sessBranchEmployees.map((e) => (
                       <option key={e.employee_id} value={e.employee_id}>
                         {e.name}
                       </option>
@@ -2041,26 +2131,34 @@ export default function App() {
                   <thead>
                     <tr>
                       <th>Employee</th>
+                      <th>Branch</th>
                       <th>PC ID</th>
                       <th>Date</th>
                       <th>Login Start</th>
                       <th>System Close</th>
                       <th>Reason</th>
                       <th>Active Time</th>
+                      <th>Render Time</th>
                       <th>Idle Time</th>
-                      <th>Active vs Idle</th>
+                      <th>Activity Ratio</th>
                       <th>Shots</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {sessions.map((s) => {
+                    {visibleSessions.map((s) => {
                       const act = Number(s.active_seconds || 0);
+                      const rnd = Number(s.render_seconds || 0);
                       const idle = Number(s.idle_seconds || 0);
-                      const tot = Math.max(1, act + idle);
-                      const pct = Math.round((act / tot) * 100);
+                      const tot = Math.max(1, act + rnd + idle);
+                      const actPct = Math.round((act / tot) * 100);
+                      const rndPct = Math.round((rnd / tot) * 100);
+                      const idlePct = Math.max(0, 100 - actPct - rndPct);
                       return (
                         <tr key={s.session_id}>
                           <td style={{ fontWeight: 700 }}>{s.employee_name}</td>
+                          <td>
+                            <span className="pill pill-muted">{empBranchMap.get(s.employee_id) || 'Ahmedabad'}</span>
+                          </td>
                           <td>
                             <code>{s.pc_id}</code>
                           </td>
@@ -2070,25 +2168,24 @@ export default function App() {
                           <td>
                             <span className="pill pill-muted">{formatSessionReason(s.logout_reason)}</span>
                           </td>
+                          <td>{fmtDuration(act)}</td>
                           <td>
-                            {fmtDuration(act)}
-                            {Number(s.render_seconds || 0) > 0 && (
-                              <div>
-                                <span className="pill pill-info" style={{ marginTop: 4 }}>
-                                  Render: {fmtDuration(s.render_seconds)}
-                                </span>
-                              </div>
+                            {rnd > 0 ? (
+                              <span className="pill pill-blue">{fmtDuration(rnd)}</span>
+                            ) : (
+                              fmtDuration(0)
                             )}
                           </td>
                           <td>{fmtDuration(idle)}</td>
                           <td>
                             <div className="ratio-wrap">
                               <div className="ratio-track">
-                                <div className="ratio-active" style={{ width: `${pct}%` }} />
+                                <div className="ratio-active" style={{ width: `${actPct}%` }} />
+                                <div className="ratio-render" style={{ width: `${rndPct}%` }} />
                               </div>
                               <div className="ratio-labels">
-                                <span>{pct}% active</span>
-                                <span>{100 - pct}% idle</span>
+                                <span>{actPct}% act • {rndPct}% rnd</span>
+                                <span>{idlePct}% idle</span>
                               </div>
                             </div>
                           </td>
@@ -2096,9 +2193,9 @@ export default function App() {
                         </tr>
                       );
                     })}
-                    {sessions.length === 0 && (
+                    {visibleSessions.length === 0 && (
                       <tr>
-                        <td colSpan={10} style={{ textAlign: 'center', padding: 26, color: 'var(--muted)' }}>
+                        <td colSpan={12} style={{ textAlign: 'center', padding: 26, color: 'var(--muted)' }}>
                           No sessions found for this selection.
                         </td>
                       </tr>
@@ -2120,6 +2217,37 @@ export default function App() {
                     <h2 className="card-title" style={{ fontSize: 14 }}>All Employees</h2>
                     <span className="pill pill-blue">{filteredEmployees.length}</span>
                   </div>
+                  <select
+                    value={shotBranch}
+                    onChange={(e) => {
+                      const nextBranch = e.target.value;
+                      setShotBranch(nextBranch);
+                      if (
+                        nextBranch !== 'all' &&
+                        shotEmpId &&
+                        (empBranchMap.get(shotEmpId) || 'Ahmedabad') !== nextBranch
+                      ) {
+                        loadScreenshots(shotDate, '', nextBranch);
+                        return;
+                      }
+                      const pool =
+                        nextBranch === 'all'
+                          ? screenshots
+                          : screenshots.filter(
+                              (sh) => (empBranchMap.get(sh.employee_id) || 'Ahmedabad') === nextBranch
+                            );
+                      if (!pool.some((sh) => sh.screenshot_id === selectedShotId)) {
+                        setSelectedShotId(pool[0]?.screenshot_id || '');
+                      }
+                    }}
+                  >
+                    <option value="all">All Branches</option>
+                    {BRANCHES.map((b) => (
+                      <option key={b} value={b}>
+                        {b}
+                      </option>
+                    ))}
+                  </select>
                   <input
                     placeholder="Search name, role, PC ID..."
                     value={empSearch}
@@ -2132,13 +2260,19 @@ export default function App() {
                       onClick={() => loadScreenshots(shotDate, '')}
                     >
                       <div className="emp-dir-top">
-                        <span className="emp-dir-name">All Employees</span>
-                        <span className="pill pill-blue">{allScreenshots.length}</span>
+                        <span className="emp-dir-name">
+                          {shotBranch === 'all' ? 'All Employees' : `${shotBranch} Branch`}
+                        </span>
+                        <span className="pill pill-blue">{visibleAllScreenshots.length}</span>
                       </div>
-                      <div className="emp-dir-sub">Combined studio screenshot archive</div>
+                      <div className="emp-dir-sub">
+                        {shotBranch === 'all'
+                          ? 'Combined studio screenshot archive'
+                          : `Combined captures for ${shotBranch}`}
+                      </div>
                       <div className="emp-dir-counts">
-                        <span>{allScreenshots.filter((sh) => sh.work_date === todayKey).length} today</span>
-                        <span>• {allScreenshots.length} total</span>
+                        <span>{visibleAllScreenshots.filter((sh) => sh.work_date === todayKey).length} today</span>
+                        <span>• {visibleAllScreenshots.length} total</span>
                       </div>
                     </button>
 
@@ -2160,7 +2294,7 @@ export default function App() {
                             </span>
                           </div>
                           <div className="emp-dir-sub">
-                            {e.role || 'Team Member'} • <code>{e.pc_id}</code>
+                            {e.role || 'Team Member'} • {e.branch || 'Ahmedabad'} • <code>{e.pc_id}</code>
                           </div>
                           <div className="emp-dir-counts">
                             <span>{eShots.length} shots</span>
@@ -2190,33 +2324,33 @@ export default function App() {
                               .join('')}
                           </div>
                           <div>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                              <h2 className="card-title" style={{ fontSize: 17 }}>
-                                {shotSelectedEmp.name} — Screenshots
-                              </h2>
-                              <span className="pill pill-blue">{screenshots.length} capture(s)</span>
-                            </div>
-                            <div className="card-sub">
-                              {shotSelectedEmp.role || 'Team Member'} • PC: <code>{shotSelectedEmp.pc_id}</code>
-                            </div>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="emp-identity">
-                          <div className="emp-avatar">ALL</div>
-                          <div>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                              <h2 className="card-title" style={{ fontSize: 17 }}>
-                                Screenshots Gallery — All Employees
-                              </h2>
-                              <span className="pill pill-blue">{screenshots.length} capture(s)</span>
-                            </div>
-                            <div className="card-sub">
-                              Select an employee on the left or filter by date below. Double-click any capture to zoom fullscreen.
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                                <h2 className="card-title" style={{ fontSize: 17 }}>
+                                  {shotSelectedEmp.name} — Screenshots
+                                </h2>
+                                <span className="pill pill-blue">{visibleScreenshots.length} capture(s)</span>
+                              </div>
+                              <div className="card-sub">
+                                {shotSelectedEmp.role || 'Team Member'} • {shotSelectedEmp.branch || 'Ahmedabad'} • PC: <code>{shotSelectedEmp.pc_id}</code>
+                              </div>
                             </div>
                           </div>
-                        </div>
-                      )}
+                        ) : (
+                          <div className="emp-identity">
+                            <div className="emp-avatar">ALL</div>
+                            <div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                                <h2 className="card-title" style={{ fontSize: 17 }}>
+                                  Screenshots Gallery — {shotBranch === 'all' ? 'All Employees' : `${shotBranch} Branch`}
+                                </h2>
+                                <span className="pill pill-blue">{visibleScreenshots.length} capture(s)</span>
+                              </div>
+                              <div className="card-sub">
+                                Select an employee on the left or filter by branch/date below. Double-click any capture to zoom fullscreen.
+                              </div>
+                            </div>
+                          </div>
+                        )}
 
                       <div className="segmented-toggle">
                         <button
@@ -2238,7 +2372,8 @@ export default function App() {
 
                     <div className="toolbar" style={{ marginBottom: 14 }}>
                       <div style={{ fontSize: 12, color: 'var(--muted)' }}>
-                        Showing {screenshots.length} capture(s)
+                        Showing {visibleScreenshots.length} capture(s)
+                        {shotBranch !== 'all' ? ` • ${shotBranch}` : ''}
                         {shotDate ? ` on ${formatDateDmy(shotDate)}` : ' across all dates'}
                       </div>
                       <div className="action-row">
@@ -2278,7 +2413,7 @@ export default function App() {
                       <div>
                         {shotViewMode === 'grid' ? (
                           <div className="shot-grid">
-                            {screenshots.map((sh) => {
+                            {visibleScreenshots.map((sh) => {
                               const thumbUrl = shotThumbs[sh.screenshot_id] || '';
                               const timeLabel = String(sh.captured_at || '').slice(11, 19) || sh.work_date;
                               const fileName = String(sh.rel_path || '').split('/').pop() || sh.rel_path;
@@ -2312,9 +2447,9 @@ export default function App() {
                                 </button>
                               );
                             })}
-                            {screenshots.length === 0 && (
+                            {visibleScreenshots.length === 0 && (
                               <div style={{ gridColumn: '1 / -1', textAlign: 'center', padding: 48, color: 'var(--muted)' }}>
-                                No captures found for this date or employee filter.
+                                No captures found for this branch, date, or employee filter.
                               </div>
                             )}
                           </div>
@@ -2331,7 +2466,7 @@ export default function App() {
                                 </tr>
                               </thead>
                               <tbody>
-                                {screenshots.map((sh) => (
+                                {visibleScreenshots.map((sh) => (
                                   <tr
                                     key={sh.screenshot_id}
                                     className={selectedShotId === sh.screenshot_id ? 'selected-row' : ''}
@@ -2348,7 +2483,7 @@ export default function App() {
                                     </td>
                                   </tr>
                                 ))}
-                                {screenshots.length === 0 && (
+                                {visibleScreenshots.length === 0 && (
                                   <tr>
                                     <td colSpan={5} style={{ textAlign: 'center', padding: 30, color: 'var(--muted)' }}>
                                       No captures found.
@@ -2374,7 +2509,7 @@ export default function App() {
                             </div>
                           </div>
                           <div className="action-row">
-                            {screenshots.length > 1 && (
+                            {visibleScreenshots.length > 1 && (
                               <>
                                 <button
                                   type="button"
@@ -2384,7 +2519,7 @@ export default function App() {
                                   ‹ Prev
                                 </button>
                                 <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--muted)' }}>
-                                  {selectedShotIndex >= 0 ? `${selectedShotIndex + 1} / ${screenshots.length}` : ''}
+                                  {selectedShotIndex >= 0 ? `${selectedShotIndex + 1} / ${visibleScreenshots.length}` : ''}
                                 </span>
                                 <button
                                   type="button"
@@ -2519,15 +2654,35 @@ export default function App() {
                   <div className="action-row">
                     <DatePickerInput value={repDate} onChange={setRepDate} width={155} />
                     <select
-                      style={{ width: 200 }}
+                      style={{ width: 150 }}
+                      value={repBranch}
+                      onChange={(e) => {
+                        const nextBranch = e.target.value;
+                        setRepBranch(nextBranch);
+                        if (nextBranch !== 'all' && repEmpName !== 'All Employees') {
+                          const matchEmp = employees.find((emp) => emp.name === repEmpName);
+                          if (!matchEmp || (matchEmp.branch || 'Ahmedabad') !== nextBranch) {
+                            setRepEmpName('All Employees');
+                          }
+                        }
+                      }}
+                    >
+                      <option value="all">All Branches</option>
+                      {BRANCHES.map((b) => (
+                        <option key={b} value={b}>
+                          {b}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      style={{ width: 190 }}
                       value={repEmpName}
                       onChange={(e) => setRepEmpName(e.target.value)}
                     >
                       <option>All Employees</option>
-                      {employees
+                      {repBranchEmployees
                         .map((e) => e.name)
                         .filter(Boolean)
-                        .sort()
                         .map((name) => (
                           <option key={name}>{name}</option>
                         ))}
@@ -2657,6 +2812,19 @@ export default function App() {
                 />
               </div>
               <div className="field">
+                <label>Branch</label>
+                <select
+                  value={editEmpModal.branch}
+                  onChange={(e) => setEditEmpModal((m) => ({ ...m, branch: e.target.value }))}
+                >
+                  {BRANCHES.map((b) => (
+                    <option key={b} value={b}>
+                      {b}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="field">
                 <label>Designation</label>
                 <select
                   value={editEmpModal.role}
@@ -2667,7 +2835,7 @@ export default function App() {
                   ))}
                 </select>
               </div>
-              <div className="field full">
+              <div className="field">
                 <label>PC ID</label>
                 <input
                   value={editEmpModal.pc_id}
@@ -2724,6 +2892,7 @@ export default function App() {
                   try {
                     const payload = {
                       name: editEmpModal.name,
+                      branch: editEmpModal.branch,
                       role: editEmpModal.role,
                       pc_id: editEmpModal.pc_id,
                     };

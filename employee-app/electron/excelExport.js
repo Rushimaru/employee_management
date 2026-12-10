@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const ExcelJS = require('exceljs');
-const { sanitizeUsername } = require('./constants');
+const { formatDurationHms, sanitizeUsername } = require('./constants');
 
 function formatDateDmy(val) {
   const s = String(val || '').trim();
@@ -55,8 +55,9 @@ async function exportUserExcel({ username, sessions, workRecords, screenshots, e
     'Login At',
     'Logout At',
     'Logout Reason',
-    'Active Hours',
-    'Idle Hours',
+    'Active Time',
+    'Render Time',
+    'Idle Time',
   ]);
   for (const s of sessions || []) {
     wsSess.addRow([
@@ -67,8 +68,9 @@ async function exportUserExcel({ username, sessions, workRecords, screenshots, e
       formatDateTimeDmy(s.login_at),
       s.logout_at ? formatDateTimeDmy(s.logout_at) : 'Active / Open',
       s.logout_reason || '-',
-      Number((Number(s.active_seconds || 0) / 3600).toFixed(2)),
-      Number((Number(s.idle_seconds || 0) / 3600).toFixed(2)),
+      formatDurationHms(s.active_seconds),
+      formatDurationHms(s.render_seconds),
+      formatDurationHms(s.idle_seconds),
     ]);
   }
 

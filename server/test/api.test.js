@@ -42,6 +42,8 @@ describe('TRIPOLY Express API end-to-end', () => {
     const h1 = await fetch(`${baseUrl}/health`).then((r) => r.json());
     assert.equal(h1.status, 'ok');
     assert.equal(h1.admin_configured, false);
+    assert.ok(Number(h1.server_now_ms) > 1700000000000);
+    assert.equal(h1.studio_timezone, 'Asia/Kolkata');
 
     const setupRes = await fetch(`${baseUrl}/api/admin/setup`, {
       method: 'POST',
@@ -71,6 +73,7 @@ describe('TRIPOLY Express API end-to-end', () => {
       body: JSON.stringify({
         name: 'Rahul Patel',
         role: '3D Visualizer – Exterior',
+        branch: 'Surat',
         pc_id: 'PC-AABBCCDDEEFF',
         hostname: 'WS-01',
         ip: '192.168.1.50',
@@ -79,6 +82,7 @@ describe('TRIPOLY Express API end-to-end', () => {
     assert.equal(enrollRes.status, 200);
     const enrolled = await enrollRes.json();
     assert.equal(enrolled.approval_status, 'pending');
+    assert.equal(enrolled.branch, 'Surat');
     employeeId = enrolled.employee_id;
     claimSecret = enrolled.claim_secret;
 
@@ -100,6 +104,7 @@ describe('TRIPOLY Express API end-to-end', () => {
     assert.equal(statusRes.status, 200);
     const st = await statusRes.json();
     assert.equal(st.approval_status, 'approved');
+    assert.equal(st.branch, 'Surat');
     assert.ok(st.device_token);
     deviceToken = st.device_token;
 
@@ -204,6 +209,8 @@ describe('TRIPOLY Express API end-to-end', () => {
     assert.equal(syncRes.status, 200);
     const syncData = await syncRes.json();
     assert.equal(syncData.ok, true);
+    assert.ok(Number(syncData.server_now_ms) > 1700000000000);
+    assert.equal(syncData.studio_timezone, 'Asia/Kolkata');
     assert.equal(syncData.policy.idle_threshold_seconds, 15);
     assert.equal(syncData.policy.screenshot_interval_seconds, 30);
     assert.equal(syncData.policy.shift_start_time, '09:30');

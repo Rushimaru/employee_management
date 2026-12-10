@@ -4,6 +4,7 @@ import path from 'node:path';
 import { DEFAULT_POLICY } from './config.js';
 import {
   generateToken,
+  getStudioTimeZone,
   hashPassword,
   hashToken,
   nowIsoSeconds,
@@ -125,7 +126,6 @@ export class TripolyService {
       shift_cutoff_time: String(src.shift_cutoff_time || base.shift_cutoff_time || '19:00').slice(0, 10),
       lunch_start_time: String(src.lunch_start_time || base.lunch_start_time || '13:30').slice(0, 10),
       lunch_end_time: String(src.lunch_end_time || base.lunch_end_time || '14:30').slice(0, 10),
-      allow_render_mode: Boolean(src.allow_render_mode ?? base.allow_render_mode ?? true),
       render_cpu_threshold: Math.min(98, Math.max(0, Number.parseInt(src.render_cpu_threshold ?? base.render_cpu_threshold ?? 60, 10) || 0)),
     };
   }
@@ -158,8 +158,9 @@ export class TripolyService {
 
   // ---- Employee enrollment & device auth ----
 
-  async enrollEmployee({ name, role = '', pc_id, hostname = '', ip = '' }) {
+  async enrollEmployee({ name, branch = 'Ahmedabad', role = '', pc_id, hostname = '', ip = '' }) {
     const cleanName = String(name || '').trim();
+    const cleanBranch = String(branch || 'Ahmedabad').trim() || 'Ahmedabad';
     const cleanPc = String(pc_id || '').trim().toUpperCase();
     if (!cleanName || cleanName.length > 120) {
       throw new HttpError(400, 'Valid employee name is required.');
@@ -179,6 +180,7 @@ export class TripolyService {
       };
       if (existing.approval_status === 'rejected' || existing.approval_status === 'pending') {
         updates.name = cleanName;
+        updates.branch = cleanBranch;
         updates.role = String(role || '');
         updates.approval_status = 'pending';
       }
@@ -187,6 +189,7 @@ export class TripolyService {
       return {
         employee_id: refreshed.employee_id,
         name: refreshed.name,
+        branch: refreshed.branch || 'Ahmedabad',
         role: refreshed.role || '',
         pc_id: cleanPc,
         approval_status: refreshed.approval_status,
@@ -208,6 +211,7 @@ export class TripolyService {
     const doc = {
       employee_id: employeeId,
       name: cleanName,
+      branch: cleanBranch,
       role: String(role || ''),
       pc_id: cleanPc,
       hostname: String(hostname || ''),
@@ -228,6 +232,7 @@ export class TripolyService {
     return {
       employee_id: employeeId,
       name: cleanName,
+      branch: cleanBranch,
       role: doc.role,
       pc_id: cleanPc,
       approval_status: 'pending',
@@ -245,6 +250,7 @@ export class TripolyService {
     const result = {
       employee_id: emp.employee_id,
       name: emp.name,
+      branch: emp.branch || 'Ahmedabad',
       role: emp.role || '',
       pc_id: emp.pc_id,
       approval_status: emp.approval_status || 'pending',
@@ -363,6 +369,9 @@ export class TripolyService {
     const updates = { updated_at: nowIsoSeconds() };
     if (updatesIn.name) {
       updates.name = String(updatesIn.name).trim();
+    }
+    if (updatesIn.branch !== undefined && updatesIn.branch !== null) {
+      updates.branch = String(updatesIn.branch).trim() || 'Ahmedabad';
     }
     if (updatesIn.role !== undefined && updatesIn.role !== null) {
       updates.role = String(updatesIn.role).trim();
@@ -510,6 +519,8 @@ export class TripolyService {
         delete_rejected_at: r.delete_rejected_at || '',
         updated_at: r.updated_at || '',
       })),
+      server_now_ms: Date.now(),
+      studio_timezone: getStudioTimeZone(),
       policy: await this.getEffectivePolicy(emp),
     };
   }

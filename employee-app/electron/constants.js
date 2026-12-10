@@ -3,6 +3,8 @@ const DEFAULT_SERVER_URL = 'https://employee-api.theboxsync.com';
 const COMPANY_EMAIL = 'info@tripolystudio.com';
 const COMPANY_PHONE = '9898371717';
 
+const BRANCHES = ['Ahmedabad', 'Surat', 'Gurgaon', 'Bangalore'];
+
 const DESIGNATIONS = [
   '3D Visualizer – Exterior',
   '3D Visualizer – Interior',
@@ -47,9 +49,108 @@ const DEFAULT_POLICY = {
   shift_cutoff_time: '19:00',
   lunch_start_time: '13:30',
   lunch_end_time: '14:30',
-  allow_render_mode: true,
   render_cpu_threshold: 60,
 };
+
+const DEFAULT_STUDIO_TIMEZONE = 'Asia/Kolkata';
+
+let studioTimeZone = DEFAULT_STUDIO_TIMEZONE;
+let anchorServerMs = null;
+let anchorHrNs = null;
+let floorTrustedMs = 0;
+let floorHrNs = null;
+
+function setTrustedFloorMs(ms) {
+  const num = Number(ms || 0);
+  if (Number.isFinite(num) && num > 1700000000000 && num > floorTrustedMs) {
+    floorTrustedMs = num;
+    floorHrNs = process.hrtime.bigint();
+  }
+}
+
+function setTrustedClockAnchor(serverMs, timeZone = '') {
+  const num = Number(serverMs || 0);
+  if (Number.isFinite(num) && num > 1700000000000) {
+    anchorServerMs = num;
+    anchorHrNs = process.hrtime.bigint();
+    if (num > floorTrustedMs) {
+      floorTrustedMs = num;
+      floorHrNs = anchorHrNs;
+    }
+  }
+  if (timeZone && typeof timeZone === 'string') {
+    studioTimeZone = timeZone;
+  }
+}
+
+function isClockAnchored() {
+  return anchorServerMs !== null && anchorHrNs !== null;
+}
+
+function getStudioTimeZone() {
+  return studioTimeZone;
+}
+
+function getTrustedNowMs() {
+  if (anchorServerMs !== null && anchorHrNs !== null) {
+    const elapsedMs = Math.max(0, Number(process.hrtime.bigint() - anchorHrNs) / 1e6);
+    return anchorServerMs + elapsedMs;
+  }
+  if (floorTrustedMs > 0 && floorHrNs !== null) {
+    const elapsedMs = Math.max(0, Number(process.hrtime.bigint() - floorHrNs) / 1e6);
+    return Math.max(Date.now(), floorTrustedMs + elapsedMs);
+  }
+  return Date.now();
+}
+
+function getTrustedClockOffsetMs() {
+  return Math.round(getTrustedNowMs() - Date.now());
+}
+
+function getTrustedParts(ms = getTrustedNowMs()) {
+  const d = new Date(ms);
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: studioTimeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(d);
+    const map = {};
+    for (const p of parts) {
+      if (p.type !== 'literal') map[p.type] = p.value;
+    }
+    if (map.year && map.month && map.day && map.hour && map.minute && map.second) {
+      return {
+        year: map.year,
+        month: map.month,
+        day: map.day,
+        hour: map.hour,
+        minute: map.minute,
+        second: map.second,
+        hourNum: Number(map.hour),
+        minuteNum: Number(map.minute),
+      };
+    }
+  } catch {
+    // Fallback to local clock formatting if timezone fails
+  }
+  const p = (n) => String(n).padStart(2, '0');
+  return {
+    year: String(d.getFullYear()),
+    month: p(d.getMonth() + 1),
+    day: p(d.getDate()),
+    hour: p(d.getHours()),
+    minute: p(d.getMinutes()),
+    second: p(d.getSeconds()),
+    hourNum: d.getHours(),
+    minuteNum: d.getMinutes(),
+  };
+}
 
 function sanitizeUsername(username) {
   const cleaned = String(username || '')
@@ -59,25 +160,41 @@ function sanitizeUsername(username) {
   return cleaned || 'unknown_user';
 }
 
-function nowIsoSeconds() {
-  const d = new Date();
-  const p = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+function nowIsoSeconds(ms = getTrustedNowMs()) {
+  const t = getTrustedParts(ms);
+  return `${t.year}-${t.month}-${t.day}T${t.hour}:${t.minute}:${t.second}`;
 }
 
-function todayDateStr() {
-  const d = new Date();
-  const p = (n) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+function todayDateStr(ms = getTrustedNowMs()) {
+  const t = getTrustedParts(ms);
+  return `${t.year}-${t.month}-${t.day}`;
+}
+
+function formatDurationHms(seconds) {
+  const s = Math.max(0, Math.floor(Number(seconds || 0)));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  return `${String(h).padStart(2, '0')}h ${String(m).padStart(2, '0')}m ${String(rem).padStart(2, '0')}s`;
 }
 
 module.exports = {
   DEFAULT_SERVER_URL,
+  DEFAULT_STUDIO_TIMEZONE,
   COMPANY_EMAIL,
   COMPANY_PHONE,
+  BRANCHES,
   DESIGNATIONS,
   DEFAULT_POLICY,
+  setTrustedFloorMs,
+  setTrustedClockAnchor,
+  isClockAnchored,
+  getStudioTimeZone,
+  getTrustedNowMs,
+  getTrustedClockOffsetMs,
+  getTrustedParts,
   sanitizeUsername,
   nowIsoSeconds,
   todayDateStr,
+  formatDurationHms,
 };

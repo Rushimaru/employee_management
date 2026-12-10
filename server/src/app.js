@@ -2,6 +2,7 @@ import cors from 'cors';
 import express from 'express';
 import { createAdminRouter } from './routes/admin.js';
 import { asyncHandler, createEmployeeRouter } from './routes/employee.js';
+import { getStudioTimeZone } from './security.js';
 import { HttpError } from './service.js';
 
 export function createApp(service) {
@@ -15,6 +16,8 @@ export function createApp(service) {
       res.json({
         status: 'ok',
         admin_configured: await service.isAdminConfigured(),
+        server_now_ms: Date.now(),
+        studio_timezone: getStudioTimeZone(),
       });
     })
   );

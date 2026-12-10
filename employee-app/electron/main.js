@@ -16,7 +16,18 @@ const {
   screen,
   shell,
 } = require('electron');
-const { nowIsoSeconds, sanitizeUsername, todayDateStr } = require('./constants');
+const {
+  formatDurationHms,
+  getStudioTimeZone,
+  getTrustedClockOffsetMs,
+  getTrustedParts,
+  isClockAnchored,
+  nowIsoSeconds,
+  sanitizeUsername,
+  setTrustedClockAnchor,
+  setTrustedFloorMs,
+  todayDateStr,
+} = require('./constants');
 const { getDeviceIdentity } = require('./deviceId');
 const { exportUserExcel } = require(
   fs.existsSync(path.join(__dirname, 'excelExport.bundle.cjs'))
@@ -35,18 +46,20 @@ let activeProject = '';
 let activityTimer = null;
 let syncTimer = null;
 let pendingPollTimer = null;
-let syncInProgress = false;
+let activeSyncPromise = null;
 let onlineState = true;
 let lastSyncAt = '';
-let lastCaptureMs = 0;
+let lastCaptureHrNs = null;
 let lastCaptureLabel = '-';
 
 let currentSession = null;
 let dailyActivity = null;
 let currentTrackerState = 'Idle';
 let tickPersistCounter = 0;
+let sessionStartHrNs = null;
+let sessionClockCalibrated = false;
+let lastPersistedFloorMs = 0;
 
-let manualRenderMode = false;
 let lastCpuSample = null;
 let cpuSamples = [];
 let lastCpuPct = 0;
@@ -139,12 +152,61 @@ function isNowInLunchWindow(policy) {
   const startM = parseTimeMinutes(policy?.lunch_start_time || '13:30');
   const endM = parseTimeMinutes(policy?.lunch_end_time || '14:30');
   if (startM === null || endM === null || startM === endM) return false;
-  const now = new Date();
-  const curM = now.getHours() * 60 + now.getMinutes();
+  const { hourNum, minuteNum } = getTrustedParts();
+  const curM = hourNum * 60 + minuteNum;
   if (startM < endM) {
     return curM >= startM && curM < endM;
   }
   return curM >= startM || curM < endM;
+}
+
+function applyTrustedServerTime(serverMs, serverTz = '') {
+  const num = Number(serverMs || 0);
+  if (!Number.isFinite(num) || num <= 1700000000000) return;
+
+  setTrustedClockAnchor(num, serverTz);
+  if (store && Math.abs(num - lastPersistedFloorMs) >= 30000) {
+    lastPersistedFloorMs = num;
+    store.saveSettings({ last_trusted_ms: Math.round(num) });
+  }
+
+  // If session began offline with a tampered PC clock, repair login_at & work_date monotonically
+  if (currentSession && sessionStartHrNs !== null && !sessionClockCalibrated) {
+    const elapsedSinceStartMs = Math.max(0, Number(process.hrtime.bigint() - sessionStartHrNs) / 1e6);
+    const trueStartMs = Math.round(num - elapsedSinceStartMs);
+    const trueLoginAt = nowIsoSeconds(trueStartMs);
+    const trueWorkDate = todayDateStr(trueStartMs);
+
+    if (currentSession.work_date !== trueWorkDate || currentSession.login_at !== trueLoginAt) {
+      const profile = store.loadProfile();
+      if (profile.employee_id && currentSession.work_date !== trueWorkDate) {
+        const prevAct = dailyActivity;
+        dailyActivity = store.getActivityDaily(profile.employee_id, trueWorkDate);
+        if (prevAct) {
+          dailyActivity.active_seconds = Number(dailyActivity.active_seconds || 0) + Number(currentSession.active_seconds || 0);
+          dailyActivity.idle_seconds = Number(dailyActivity.idle_seconds || 0) + Number(currentSession.idle_seconds || 0);
+          dailyActivity.render_seconds = Number(dailyActivity.render_seconds || 0) + Number(currentSession.render_seconds || 0);
+          dailyActivity.updated_at = nowIsoSeconds();
+          store.upsertActivityDaily(dailyActivity, { enqueueSync: true, persist: false });
+        }
+      }
+      currentSession.work_date = trueWorkDate;
+      currentSession.login_at = trueLoginAt;
+      currentSession.last_seen_at = nowIsoSeconds();
+      store.upsertSession(currentSession, { enqueueSync: true, persist: true });
+    }
+    sessionClockCalibrated = true;
+  }
+}
+
+async function calibrateTrustedClockFromServer({ timeoutMs = 2500 } = {}) {
+  if (!store || !getBaseUrl()) return false;
+  try {
+    await apiJson('/health', { timeoutMs });
+    return isClockAnchored();
+  } catch {
+    return false;
+  }
 }
 
 function getAssetPath(name) {
@@ -177,6 +239,12 @@ async function apiJson(endpoint, { method = 'GET', body = null, token = '', time
     }
     if (!res.ok) {
       throw new Error(data.detail || `HTTP ${res.status}`);
+    }
+    const hdrDate = res.headers.get('date');
+    const serverMs = Number(data?.server_now_ms) || (hdrDate ? Date.parse(hdrDate) : 0);
+    const serverTz = typeof data?.studio_timezone === 'string' ? data.studio_timezone : '';
+    if (serverMs) {
+      applyTrustedServerTime(serverMs, serverTz);
     }
     return data;
   } finally {
@@ -238,12 +306,14 @@ function getSnapshot() {
     daily_active_seconds: dailyActivity?.active_seconds || 0,
     daily_idle_seconds: dailyActivity?.idle_seconds || 0,
     daily_render_seconds: dailyActivity?.render_seconds || 0,
-    render_mode_active: Boolean(manualRenderMode && policy.allow_render_mode !== false),
     cpu_percent: lastCpuPct,
     gpu_percent: lastGpuPct,
     work_records: empId ? store.listWorkRecords(empId) : [],
     sessions: empId ? store.listSessions(empId) : [],
     auto_start_enabled: Boolean(app.getLoginItemSettings().openAtLogin),
+    trusted_clock_offset_ms: getTrustedClockOffsetMs(),
+    studio_timezone: getStudioTimeZone(),
+    clock_tampered: Math.abs(getTrustedClockOffsetMs()) > 120000,
   };
 }
 
@@ -260,11 +330,12 @@ function updateTrayTooltip() {
     tray.setToolTip(`TRIPOLY Employee — ${profile.approval_status || 'Setup'}`);
     return;
   }
-  const actH = ((dailyActivity?.active_seconds || 0) / 3600).toFixed(2);
-  const idleH = ((dailyActivity?.idle_seconds || 0) / 3600).toFixed(2);
+  const actLbl = formatDurationHms(dailyActivity?.active_seconds || 0);
+  const rndLbl = formatDurationHms(dailyActivity?.render_seconds || 0);
+  const idleLbl = formatDurationHms(dailyActivity?.idle_seconds || 0);
   const gpuPart = lastGpuPct !== null ? ` GPU ${lastGpuPct}%` : '';
   const cpuInfo = currentTrackerState === 'Rendering' ? ` (CPU ${lastCpuPct}%${gpuPart})` : '';
-  tray.setToolTip(`TRIPOLY — ${profile.name} | ${currentTrackerState}${cpuInfo} | Active ${actH}h / Idle ${idleH}h`);
+  tray.setToolTip(`TRIPOLY — ${profile.name} | ${currentTrackerState}${cpuInfo} | Active ${actLbl} / Render ${rndLbl} / Idle ${idleLbl}`);
 }
 
 function ensureSessionStarted() {
@@ -276,6 +347,8 @@ function ensureSessionStarted() {
   const today = todayDateStr();
   const now = nowIsoSeconds();
   dailyActivity = store.getActivityDaily(profile.employee_id, today);
+  sessionStartHrNs = process.hrtime.bigint();
+  sessionClockCalibrated = isClockAnchored();
 
   currentSession = {
     session_id: crypto.randomUUID(),
@@ -304,9 +377,12 @@ async function captureScheduledScreenshot(policy) {
   if (currentTrackerState === 'Lunch Break') return;
   if (policy.pause_screenshots_when_idle && currentTrackerState === 'Idle') return;
 
-  const nowMs = Date.now();
-  if (lastCaptureMs > 0 && nowMs - lastCaptureMs < intervalSec * 1000) {
-    return;
+  const nowHrNs = process.hrtime.bigint();
+  if (lastCaptureHrNs !== null) {
+    const elapsedMs = Number(nowHrNs - lastCaptureHrNs) / 1e6;
+    if (elapsedMs < intervalSec * 1000) {
+      return;
+    }
   }
 
   const profile = store.loadProfile();
@@ -344,7 +420,7 @@ async function captureScheduledScreenshot(policy) {
       uploaded: 0,
     };
     store.insertScreenshot(shot, { enqueueSync: true });
-    lastCaptureMs = nowMs;
+    lastCaptureHrNs = nowHrNs;
     lastCaptureLabel = nowIsoSeconds().slice(11, 16);
     broadcastState();
     runSyncCycle().catch(() => {});
@@ -356,7 +432,7 @@ async function captureScheduledScreenshot(policy) {
 function startActivityTracker() {
   ensureSessionStarted();
   if (activityTimer) clearInterval(activityTimer);
-  lastCaptureMs = Date.now();
+  lastCaptureHrNs = process.hrtime.bigint();
 
   activityTimer = setInterval(() => {
     const profile = store.loadProfile();
@@ -368,19 +444,11 @@ function startActivityTracker() {
       currentSession.logout_reason = 'day_rollover';
       store.upsertSession(currentSession, { enqueueSync: true, persist: true });
       currentSession = null;
-      manualRenderMode = false;
-      refreshTrayMenu();
       ensureSessionStarted();
     }
 
     const policy = store.getCachedPolicy();
     sampleSystemCpuPct();
-    const allowManualRender = policy.allow_render_mode !== false;
-    if (!allowManualRender && manualRenderMode) {
-      manualRenderMode = false;
-      refreshTrayMenu();
-    }
-    const isManualRendering = allowManualRender && manualRenderMode;
 
     const threshold = Math.max(5, Number(policy.idle_threshold_seconds || 60));
     const idleSec = powerMonitor.getSystemIdleTime();
@@ -389,7 +457,7 @@ function startActivityTracker() {
     const now = nowIsoSeconds();
     currentSession.last_seen_at = now;
 
-    if (!isIdle && !isManualRendering) {
+    if (!isIdle) {
       gpuSamples = [];
       lastGpuPct = null;
     }
@@ -397,12 +465,10 @@ function startActivityTracker() {
       sampleNvidiaGpuPctAsync();
     }
 
-    if (isManualRendering || (isIdle && isAutoRenderActive(policy))) {
-      // Manual Render Mode, or employee went idle while CPU/GPU render is active
+    if (isIdle && isAutoRenderActive(policy)) {
+      // Employee went idle while CPU/GPU render is active -> count strictly as Render Time (not Active Time)
       currentTrackerState = 'Rendering';
-      currentSession.active_seconds += 1;
       currentSession.render_seconds = (currentSession.render_seconds || 0) + 1;
-      dailyActivity.active_seconds += 1;
       dailyActivity.render_seconds = (dailyActivity.render_seconds || 0) + 1;
     } else if (isIdle && inLunch) {
       currentTrackerState = 'Lunch Break';
@@ -433,82 +499,88 @@ function startActivityTracker() {
 async function runSyncCycle({ timeoutMs = 10000, trackerStateOverride = null } = {}) {
   const profile = store.loadProfile();
   if (profile.approval_status !== 'approved' || !profile.device_token) return;
-  if (syncInProgress) return;
-  syncInProgress = true;
+  if (activeSyncPromise) return activeSyncPromise;
 
-  try {
-    if (currentSession && dailyActivity) {
-      store.upsertSession(currentSession, { enqueueSync: true, persist: false });
-      store.upsertActivityDaily(dailyActivity, { enqueueSync: true, persist: true });
-    }
-
-    const syncTrackerState = trackerStateOverride || currentTrackerState;
-    const syncTimestamp = nowIsoSeconds();
-    const batch = store.getQueuedBatch();
-    if (batch.sessions.length || batch.activity_daily.length || batch.work_records.length) {
-      const resp = await apiJson('/api/employee/sync', {
-        method: 'POST',
-        token: profile.device_token,
-        timeoutMs,
-        body: {
-          ip: identity.primary_ip,
-          tracker_state: syncTrackerState,
-          last_seen_at: syncTimestamp,
-          sessions: batch.sessions,
-          activity_daily: batch.activity_daily,
-          work_records: batch.work_records,
-        },
-      });
-      if (resp.policy) {
-        store.setCachedPolicy(resp.policy);
+  activeSyncPromise = (async () => {
+    try {
+      if (currentSession && dailyActivity) {
+        store.upsertSession(currentSession, { enqueueSync: true, persist: false });
+        store.upsertActivityDaily(dailyActivity, { enqueueSync: true, persist: true });
       }
-      store.flushBatchSyncAck(batch.sessions, batch.activity_daily, batch.work_records);
-      store.reconcileServerWorkRecords({
-        employeeId: profile.employee_id,
-        deletedRecordIds: resp.deleted_record_ids || [],
-        serverStates: resp.work_record_delete_states || [],
-      });
-    } else {
-      const resp = await apiJson('/api/employee/sync', {
-        method: 'POST',
-        token: profile.device_token,
-        timeoutMs,
-        body: {
-          ip: identity.primary_ip,
-          tracker_state: syncTrackerState,
-          last_seen_at: syncTimestamp,
-          sessions: [],
-          activity_daily: [],
-          work_records: [],
-        },
-      });
-      if (resp.policy) {
-        store.setCachedPolicy(resp.policy);
+
+      const syncTrackerState = trackerStateOverride || currentTrackerState;
+      const syncTimestamp = nowIsoSeconds();
+      const batch = store.getQueuedBatch();
+      if (batch.sessions.length || batch.activity_daily.length || batch.work_records.length) {
+        const resp = await apiJson('/api/employee/sync', {
+          method: 'POST',
+          token: profile.device_token,
+          timeoutMs,
+          body: {
+            ip: identity.primary_ip,
+            tracker_state: syncTrackerState,
+            last_seen_at: syncTimestamp,
+            sessions: batch.sessions,
+            activity_daily: batch.activity_daily,
+            work_records: batch.work_records,
+          },
+        });
+        if (resp.policy) {
+          store.setCachedPolicy(resp.policy);
+        }
+        store.flushBatchSyncAck(batch.sessions, batch.activity_daily, batch.work_records, batch.ackSeqById);
+        store.reconcileServerWorkRecords({
+          employeeId: profile.employee_id,
+          deletedRecordIds: resp.deleted_record_ids || [],
+          serverStates: resp.work_record_delete_states || [],
+        });
+      } else {
+        const resp = await apiJson('/api/employee/sync', {
+          method: 'POST',
+          token: profile.device_token,
+          timeoutMs,
+          body: {
+            ip: identity.primary_ip,
+            tracker_state: syncTrackerState,
+            last_seen_at: syncTimestamp,
+            sessions: [],
+            activity_daily: [],
+            work_records: [],
+          },
+        });
+        if (resp.policy) {
+          store.setCachedPolicy(resp.policy);
+        }
+        store.reconcileServerWorkRecords({
+          employeeId: profile.employee_id,
+          deletedRecordIds: resp.deleted_record_ids || [],
+          serverStates: resp.work_record_delete_states || [],
+        });
       }
-      store.reconcileServerWorkRecords({
-        employeeId: profile.employee_id,
-        deletedRecordIds: resp.deleted_record_ids || [],
-        serverStates: resp.work_record_delete_states || [],
-      });
-    }
 
-    for (const shot of batch.screenshots) {
-      await uploadScreenshotFile(shot, profile.device_token);
-      store.markScreenshotUploaded(shot.screenshot_id);
-    }
+      for (const shot of batch.screenshots) {
+        await uploadScreenshotFile(shot, profile.device_token);
+        store.markScreenshotUploaded(shot.screenshot_id);
+      }
 
-    onlineState = true;
-    lastSyncAt = nowIsoSeconds().slice(11, 19);
-  } catch (err) {
-    if (String(err.message || '').includes('Invalid device token') || String(err.message || '').includes('Device access is')) {
-      store.saveProfile({ approval_status: 'disabled', device_token: '' });
-    } else {
-      onlineState = false;
+      onlineState = true;
+      const tp = getTrustedParts();
+      let h12 = tp.hourNum % 12 || 12;
+      const ap = tp.hourNum >= 12 ? 'PM' : 'AM';
+      lastSyncAt = `${String(h12).padStart(2, '0')}:${tp.minute}:${tp.second} ${ap}`;
+    } catch (err) {
+      if (String(err.message || '').includes('Invalid device token') || String(err.message || '').includes('Device access is')) {
+        store.saveProfile({ approval_status: 'disabled', device_token: '' });
+      } else {
+        onlineState = false;
+      }
+    } finally {
+      activeSyncPromise = null;
+      broadcastState();
     }
-  } finally {
-    syncInProgress = false;
-    broadcastState();
-  }
+  })();
+
+  return activeSyncPromise;
 }
 
 async function checkEnrollmentStatusRemote() {
@@ -523,6 +595,7 @@ async function checkEnrollmentStatusRemote() {
   const updates = {
     employee_id: res.employee_id || profile.employee_id || '',
     name: res.name || profile.name || '',
+    branch: res.branch || profile.branch || 'Ahmedabad',
     role: res.role ?? profile.role ?? '',
     approval_status: res.approval_status || 'unregistered',
   };
@@ -538,7 +611,7 @@ async function checkEnrollmentStatusRemote() {
       clearInterval(pendingPollTimer);
       pendingPollTimer = null;
     }
-    if (app.isPackaged && store.loadSettings().auto_start !== false) {
+    if (app.isPackaged) {
       app.setLoginItemSettings({ openAtLogin: true });
     }
     startActivityTracker();
@@ -565,14 +638,12 @@ function startPendingPolling() {
 }
 
 async function closeSessionAndFlush(reason) {
-  manualRenderMode = false;
   lastCpuSample = null;
   cpuSamples = [];
   lastCpuPct = 0;
   gpuSamples = [];
   lastGpuPct = null;
   lastGpuCheckMs = 0;
-  refreshTrayMenu();
   if (activityTimer) {
     clearInterval(activityTimer);
     activityTimer = null;
@@ -593,6 +664,8 @@ async function closeSessionAndFlush(reason) {
     }
     await runSyncCycle({ timeoutMs: 1500, trackerStateOverride: 'Offline' }).catch(() => {});
     currentSession = null;
+    sessionStartHrNs = null;
+    sessionClockCalibrated = false;
   }
 }
 
@@ -645,29 +718,9 @@ function openTrayTab(tab) {
 
 function refreshTrayMenu() {
   if (!tray) return;
-  const policy = store ? store.getCachedPolicy() : null;
-  const allowRender = policy ? policy.allow_render_mode !== false : true;
   const template = [
     { label: 'Open Workboard', click: () => openTrayTab('workboard') },
     { label: 'Sessions & Logs', click: () => openTrayTab('sessions') },
-  ];
-  if (allowRender) {
-    template.push({ type: 'separator' });
-    template.push({
-      label: 'Render Mode (Prevent Idle)',
-      type: 'checkbox',
-      checked: manualRenderMode,
-      click: (item) => {
-        manualRenderMode = Boolean(item.checked);
-        if (manualRenderMode) {
-          currentTrackerState = 'Rendering';
-        }
-        updateTrayTooltip();
-        broadcastState();
-      },
-    });
-  }
-  template.push(
     { type: 'separator' },
     { label: 'Sync Now', click: () => runSyncCycle().catch(() => {}) },
     { type: 'separator' },
@@ -678,8 +731,8 @@ function refreshTrayMenu() {
         await closeSessionAndFlush('manual_logout');
         app.quit();
       },
-    }
-  );
+    },
+  ];
   tray.setContextMenu(Menu.buildFromTemplate(template));
 }
 
@@ -697,11 +750,13 @@ function createTray() {
 function registerIpcHandlers() {
   ipcMain.handle('employee:get-bootstrap', () => getSnapshot());
 
-  ipcMain.handle('employee:enroll', async (_e, { server_url, name, role }) => {
+  ipcMain.handle('employee:enroll', async (_e, { server_url, name, branch, role }) => {
     const cleanUrl = String(server_url || '').trim().replace(/\/+$/, '');
+    const cleanBranch = String(branch || 'Ahmedabad').trim() || 'Ahmedabad';
     store.saveSettings({ server_url: cleanUrl });
     store.saveProfile({
       name: String(name || '').trim(),
+      branch: cleanBranch,
       role: String(role || '').trim(),
       pc_id: identity.pc_id,
       hostname: identity.hostname,
@@ -713,6 +768,7 @@ function registerIpcHandlers() {
       method: 'POST',
       body: {
         name: String(name || '').trim(),
+        branch: cleanBranch,
         role: String(role || '').trim(),
         pc_id: identity.pc_id,
         hostname: identity.hostname,
@@ -859,24 +915,6 @@ function registerIpcHandlers() {
     return outPath;
   });
 
-  ipcMain.handle('employee:toggle-autostart', (_e, enabled) => {
-    app.setLoginItemSettings({ openAtLogin: Boolean(enabled) });
-    store.saveSettings({ auto_start: Boolean(enabled) });
-    return getSnapshot();
-  });
-
-  ipcMain.handle('employee:toggle-render-mode', (_e, enabled) => {
-    const policy = store.getCachedPolicy();
-    manualRenderMode = policy.allow_render_mode === false ? false : Boolean(enabled);
-    if (manualRenderMode) {
-      currentTrackerState = 'Rendering';
-    }
-    refreshTrayMenu();
-    updateTrayTooltip();
-    broadcastState();
-    return getSnapshot();
-  });
-
   ipcMain.handle('employee:logout-quit', async () => {
     isQuitting = true;
     await closeSessionAndFlush('manual_logout');
@@ -898,11 +936,23 @@ if (!gotLock) {
 
   app.whenReady().then(async () => {
     store = new LocalEmployeeStore(app.getPath('userData'));
+    const initSettings = store.loadSettings();
+    if (initSettings.last_trusted_ms) {
+      setTrustedFloorMs(initSettings.last_trusted_ms);
+    }
+    if (initSettings.auto_start === false) {
+      store.saveSettings({ auto_start: true });
+    }
+    if (app.isPackaged) {
+      app.setLoginItemSettings({ openAtLogin: true });
+    }
     identity = getDeviceIdentity();
 
     registerIpcHandlers();
     createWindow();
     createTray();
+
+    await calibrateTrustedClockFromServer({ timeoutMs: 2500 });
 
     powerMonitor.on('shutdown', (event) => {
       event.preventDefault();
@@ -916,7 +966,8 @@ if (!gotLock) {
       }
     });
 
-    powerMonitor.on('resume', () => {
+    powerMonitor.on('resume', async () => {
+      await calibrateTrustedClockFromServer({ timeoutMs: 2500 });
       const curProfile = store.loadProfile();
       if (curProfile.approval_status === 'approved' && curProfile.device_token && !currentSession) {
         startActivityTracker();
@@ -929,9 +980,6 @@ if (!gotLock) {
 
     const profile = store.loadProfile();
     if (profile.approval_status === 'approved' && profile.device_token) {
-      if (app.isPackaged && store.loadSettings().auto_start !== false) {
-        app.setLoginItemSettings({ openAtLogin: true });
-      }
       startActivityTracker();
       syncTimer = setInterval(() => runSyncCycle().catch(() => {}), 15000);
       runSyncCycle().catch(() => {});

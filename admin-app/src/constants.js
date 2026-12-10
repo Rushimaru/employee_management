@@ -5,6 +5,8 @@ export const ADDITIONAL_ADMIN_EMAIL = 'Vishal@tripolystudio.com';
 export const ADMIN_PHONE = '9898869160';
 export const REPORT_EMAILS = [COMPANY_EMAIL, ADMIN_EMAIL, ADDITIONAL_ADMIN_EMAIL];
 
+export const BRANCHES = ['Ahmedabad', 'Surat', 'Gurgaon', 'Bangalore'];
+
 export const DESIGNATIONS = [
   '3D Visualizer – Exterior',
   '3D Visualizer – Interior',

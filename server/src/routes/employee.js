@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import multer from 'multer';
+import { getStudioTimeZone } from '../security.js';
 import { HttpError } from '../service.js';
 
 const upload = multer({
@@ -41,7 +42,11 @@ export function createEmployeeRouter(service) {
       const pcId = String(req.query.pc_id || '');
       const claimSecret = String(req.query.claim_secret || '');
       const result = await service.checkEnrollmentStatus(pcId, claimSecret);
-      res.json(result);
+      res.json({
+        ...result,
+        server_now_ms: Date.now(),
+        studio_timezone: getStudioTimeZone(),
+      });
     })
   );
 
@@ -49,7 +54,12 @@ export function createEmployeeRouter(service) {
     '/policy',
     requireDevice,
     asyncHandler(async (req, res) => {
-      res.json(await service.getEffectivePolicy(req.employee));
+      const policy = await service.getEffectivePolicy(req.employee);
+      res.json({
+        ...policy,
+        server_now_ms: Date.now(),
+        studio_timezone: getStudioTimeZone(),
+      });
     })
   );
 
