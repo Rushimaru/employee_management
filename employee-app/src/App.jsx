@@ -88,6 +88,7 @@ export default function App() {
   // Workboard form
   const [editingRecordId, setEditingRecordId] = useState('');
   const [deleteModalRecord, setDeleteModalRecord] = useState(null);
+  const [viewRecordModal, setViewRecordModal] = useState(null);
   const [projectsList, setProjectsList] = useState([]);
   const [projectDraft, setProjectDraft] = useState('');
   const [projectStartDate, setProjectStartDate] = useState(todayIso());
@@ -946,7 +947,7 @@ export default function App() {
                   <div>
                     <h3 className="card-title">Saved Daily Entries ({filteredRecords.length})</h3>
                     <p className="card-subtitle">
-                      Save multiple project entries per date, or click Edit to update any row
+                      Save multiple project entries, click Edit to update, or double-click any row to view full details
                     </p>
                   </div>
                   <div className="row" style={{ flexWrap: 'wrap' }}>
@@ -995,7 +996,9 @@ export default function App() {
                           <tr
                             key={r.record_id || `${r.work_date}-${r.project}`}
                             className={editingRecordId === r.record_id ? 'selected' : ''}
-                            onDoubleClick={() => applyRecordToForm(r)}
+                            style={{ cursor: 'pointer' }}
+                            title="Double-click to view full project details"
+                            onDoubleClick={() => setViewRecordModal(r)}
                           >
                             <td>{formatDateDmy(r.work_date)}</td>
                             <td>
@@ -1026,7 +1029,7 @@ export default function App() {
                             <td style={{ maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                               {r.remarks || '-'}
                             </td>
-                            <td style={{ whiteSpace: 'nowrap' }}>
+                            <td style={{ whiteSpace: 'nowrap' }} onDoubleClick={(e) => e.stopPropagation()}>
                               {r.delete_status === 'pending_delete' ? (
                                 <span className="pill pill-warning" title="Waiting for Admin approval to delete">
                                   Delete Pending
@@ -1125,6 +1128,188 @@ export default function App() {
           )}
         </div>
       </div>
+
+      {viewRecordModal && (() => {
+        const modalProjs =
+          Array.isArray(viewRecordModal.projects) && viewRecordModal.projects.length
+            ? viewRecordModal.projects
+            : String(viewRecordModal.project || '')
+                .split(',')
+                .map((x) => x.trim())
+                .filter(Boolean);
+        return (
+          <div className="modal-backdrop" onClick={() => setViewRecordModal(null)}>
+            <div className="modal-card" style={{ maxWidth: 620 }} onClick={(e) => e.stopPropagation()}>
+              <div className="modal-head">
+                <div className="row" style={{ gap: 8 }}>
+                  <h3 className="card-title" style={{ margin: 0 }}>Project &amp; Task Details</h3>
+                  <span className={`pill ${statusBadgeClass(viewRecordModal.status)}`}>
+                    {viewRecordModal.status || '-'}
+                  </span>
+                  {viewRecordModal.delete_status === 'pending_delete' && (
+                    <span className="pill pill-warning">Delete Pending</span>
+                  )}
+                </div>
+                <button type="button" className="btn btn-ghost btn-xs" onClick={() => setViewRecordModal(null)}>
+                  ✕
+                </button>
+              </div>
+
+              <div className="two-col" style={{ gap: 12, marginBottom: 14 }}>
+                <div
+                  style={{
+                    background: 'var(--card-alt)',
+                    border: '1px solid var(--border)',
+                    borderRadius: 10,
+                    padding: '10px 12px',
+                    fontSize: 12.5,
+                  }}
+                >
+                  <div style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--muted)', textTransform: 'uppercase' }}>
+                    Work Date
+                  </div>
+                  <div style={{ marginTop: 3, fontWeight: 700 }}>{formatDateDmy(viewRecordModal.work_date)}</div>
+                </div>
+                <div
+                  style={{
+                    background: 'var(--card-alt)',
+                    border: '1px solid var(--border)',
+                    borderRadius: 10,
+                    padding: '10px 12px',
+                    fontSize: 12.5,
+                  }}
+                >
+                  <div style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--muted)', textTransform: 'uppercase' }}>
+                    Last Updated
+                  </div>
+                  <div style={{ marginTop: 3, fontWeight: 600 }}>
+                    {viewRecordModal.updated_at ? formatDateTimeDmy(viewRecordModal.updated_at) : '-'}
+                  </div>
+                </div>
+                <div
+                  style={{
+                    background: 'var(--card-alt)',
+                    border: '1px solid var(--border)',
+                    borderRadius: 10,
+                    padding: '10px 12px',
+                    fontSize: 12.5,
+                  }}
+                >
+                  <div style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--muted)', textTransform: 'uppercase' }}>
+                    Project Start Date &amp; Time
+                  </div>
+                  <div style={{ marginTop: 3, fontWeight: 600 }}>
+                    {viewRecordModal.started_at ? formatDateTimeDmy(viewRecordModal.started_at) : '-'}
+                  </div>
+                </div>
+                <div
+                  style={{
+                    background: 'var(--card-alt)',
+                    border: '1px solid var(--border)',
+                    borderRadius: 10,
+                    padding: '10px 12px',
+                    fontSize: 12.5,
+                  }}
+                >
+                  <div style={{ fontSize: 10.5, fontWeight: 700, color: 'var(--muted)', textTransform: 'uppercase' }}>
+                    Project End Date &amp; Time
+                  </div>
+                  <div style={{ marginTop: 3, fontWeight: 600 }}>
+                    {viewRecordModal.completed_at ? formatDateTimeDmy(viewRecordModal.completed_at) : '-'}
+                  </div>
+                </div>
+              </div>
+
+              <div style={{ marginBottom: 14 }}>
+                <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--muted)', textTransform: 'uppercase', marginBottom: 6 }}>
+                  Project(s) / Client
+                </div>
+                {modalProjs.length ? (
+                  <div className="project-chips" style={{ marginTop: 0 }}>
+                    {modalProjs.map((p) => (
+                      <span key={p} className="project-chip">
+                        {p}
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <div style={{ fontSize: 13, color: 'var(--muted)' }}>-</div>
+                )}
+              </div>
+
+              <div style={{ marginBottom: 12 }}>
+                <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--muted)', textTransform: 'uppercase', marginBottom: 4 }}>
+                  Daily Task / Progress
+                </div>
+                <div
+                  style={{
+                    background: 'var(--card-alt)',
+                    border: '1px solid var(--border)',
+                    borderRadius: 10,
+                    padding: '10px 12px',
+                    fontSize: 13,
+                    whiteSpace: 'pre-wrap',
+                    minHeight: 46,
+                  }}
+                >
+                  {viewRecordModal.task || '-'}
+                </div>
+              </div>
+
+              <div style={{ marginBottom: 16 }}>
+                <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--muted)', textTransform: 'uppercase', marginBottom: 4 }}>
+                  Remarks / Follow-up
+                </div>
+                <div
+                  style={{
+                    background: 'var(--card-alt)',
+                    border: '1px solid var(--border)',
+                    borderRadius: 10,
+                    padding: '10px 12px',
+                    fontSize: 13,
+                    whiteSpace: 'pre-wrap',
+                    minHeight: 40,
+                  }}
+                >
+                  {viewRecordModal.remarks || '-'}
+                </div>
+              </div>
+
+              <div className="between" style={{ justifyContent: 'flex-end', gap: 8 }}>
+                {viewRecordModal.delete_status !== 'pending_delete' && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      onClick={() => {
+                        const target = viewRecordModal;
+                        setViewRecordModal(null);
+                        applyRecordToForm(target);
+                      }}
+                    >
+                      ✎ Edit Entry
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-danger"
+                      onClick={() => {
+                        const target = viewRecordModal;
+                        setViewRecordModal(null);
+                        setDeleteModalRecord(target);
+                      }}
+                    >
+                      Delete
+                    </button>
+                  </>
+                )}
+                <button type="button" className="btn btn-ghost" onClick={() => setViewRecordModal(null)}>
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {deleteModalRecord && (
         <div className="modal-backdrop" onClick={() => setDeleteModalRecord(null)}>

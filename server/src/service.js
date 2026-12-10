@@ -217,6 +217,9 @@ export class TripolyService {
       pending_device_token: '',
       claim_secret_hash: hashToken(claimSecret),
       policy_override: null,
+      last_seen_at: now,
+      last_seen_ms: 0,
+      system_status: 'Offline',
       created_at: now,
       approved_at: null,
       updated_at: now,
@@ -285,7 +288,18 @@ export class TripolyService {
   async listEmployees(statusFilter = null) {
     const query = statusFilter ? { approval_status: statusFilter } : {};
     const docs = await this.db.employees.find(query, { projection: { _id: 0 } }).sort({ name: 1 }).toArray();
-    return docs.map(stripSecretFields);
+    const nowMs = Date.now();
+    return docs.map((doc) => {
+      const clean = stripSecretFields(doc);
+      const seenMs = Number(clean.last_seen_ms || 0);
+      const isFresh = seenMs > 0 && nowMs - seenMs <= 120000;
+      const rawStatus = clean.system_status || 'Offline';
+      clean.system_status =
+        clean.approval_status === 'approved' && isFresh && rawStatus !== 'Offline'
+          ? rawStatus
+          : 'Offline';
+      return clean;
+    });
   }
 
   async approveEmployee(employeeId, { role = null, policy_override = null } = {}) {
@@ -329,6 +343,7 @@ export class TripolyService {
           approval_status: status,
           device_token_hash: '',
           pending_device_token: '',
+          system_status: 'Offline',
           updated_at: nowIsoSeconds(),
         },
       }
@@ -378,12 +393,19 @@ export class TripolyService {
     const empId = emp.employee_id;
     const empName = emp.name;
 
+    const syncNow = nowIsoSeconds();
+    const empUpdates = {
+      last_seen_at: String(payload.last_seen_at || syncNow),
+      last_seen_ms: Date.now(),
+      updated_at: syncNow,
+    };
     if (payload.ip) {
-      await this.db.employees.updateOne(
-        { employee_id: empId },
-        { $set: { last_ip: String(payload.ip), updated_at: nowIsoSeconds() } }
-      );
+      empUpdates.last_ip = String(payload.ip);
     }
+    if (payload.tracker_state) {
+      empUpdates.system_status = String(payload.tracker_state);
+    }
+    await this.db.employees.updateOne({ employee_id: empId }, { $set: empUpdates });
 
     const sessions = Array.isArray(payload.sessions) ? payload.sessions : [];
     for (const sess of sessions) {

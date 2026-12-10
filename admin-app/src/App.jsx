@@ -157,6 +157,14 @@ function normalizePolicy(raw) {
   };
 }
 
+function getSystemStatusPill(status) {
+  const s = String(status || 'Offline').trim();
+  if (s === 'Active') return 'pill-ok';
+  if (s === 'Rendering' || s === 'Lunch Break') return 'pill-blue';
+  if (s === 'Idle') return 'pill-warn';
+  return 'pill-muted';
+}
+
 function formatSessionReason(reason) {
   if (!reason) return 'Active / Running';
   if (reason === 'system_close' || reason === 'shutdown' || reason === 'recovered_power_loss') {
@@ -243,7 +251,6 @@ export default function App() {
   // Page 1: Approvals
   const [reqSearch, setReqSearch] = useState('');
   const [reqFilter, setReqFilter] = useState('all');
-  const [selectedReqId, setSelectedReqId] = useState('');
 
   // Page 2: Employees & Work Data
   const [empSearch, setEmpSearch] = useState('');
@@ -291,7 +298,7 @@ export default function App() {
       const empList = data.employees || [];
       setEmployees(empList);
       setSelectedEmpId((prev) =>
-        prev && empList.some((e) => e.employee_id === prev) ? prev : empList[0]?.employee_id || ''
+        prev && empList.some((e) => e.employee_id === prev) ? prev : ''
       );
       setRecords(data.records || []);
       const sessList = data.sessions || [];
@@ -425,57 +432,50 @@ export default function App() {
   }, [employees, empSearch]);
 
   const selectedEmployee = useMemo(
-    () => employees.find((e) => e.employee_id === selectedEmpId) || filteredEmployees[0] || null,
-    [employees, selectedEmpId, filteredEmployees]
+    () => (selectedEmpId ? employees.find((e) => e.employee_id === selectedEmpId) || null : null),
+    [employees, selectedEmpId]
   );
 
   const selectedEmpRecords = useMemo(() => {
-    if (!selectedEmployee) return [];
     const q = recordSearch.trim().toLowerCase();
     return records.filter((r) => {
-      if (r.employee_id !== selectedEmployee.employee_id) return false;
+      if (selectedEmployee && r.employee_id !== selectedEmployee.employee_id) return false;
+      if (empSubDate && r.work_date !== empSubDate) return false;
       if (recordStatusFilter !== 'all' && r.status !== recordStatusFilter) return false;
       if (!q) return true;
-      return `${r.work_date || ''} ${formatDateDmy(r.work_date)} ${r.project || ''} ${r.task || ''} ${r.remarks || ''}`
+      return `${r.employee_name || ''} ${r.work_date || ''} ${formatDateDmy(r.work_date)} ${r.project || ''} ${r.task || ''} ${r.remarks || ''}`
         .toLowerCase()
         .includes(q);
     });
-  }, [records, selectedEmployee, recordStatusFilter, recordSearch]);
+  }, [records, selectedEmployee, empSubDate, recordStatusFilter, recordSearch]);
 
   const selectedEmpSessions = useMemo(() => {
-    if (!selectedEmployee) return [];
     return allSessions.filter((s) => {
-      if (s.employee_id !== selectedEmployee.employee_id) return false;
+      if (selectedEmployee && s.employee_id !== selectedEmployee.employee_id) return false;
       if (empSubDate && s.work_date !== empSubDate) return false;
       return true;
     });
   }, [allSessions, selectedEmployee, empSubDate]);
 
   const selectedEmpScreenshots = useMemo(() => {
-    if (!selectedEmployee) return [];
     return allScreenshots.filter((sh) => {
-      if (sh.employee_id !== selectedEmployee.employee_id) return false;
+      if (selectedEmployee && sh.employee_id !== selectedEmployee.employee_id) return false;
       if (empSubDate && sh.work_date !== empSubDate) return false;
       return true;
     });
   }, [allScreenshots, selectedEmployee, empSubDate]);
 
   const selectedEmpStats = useMemo(() => {
-    if (!selectedEmployee) return { recCount: 0, sessCount: 0, shotCount: 0, actH: 0, idleH: 0 };
-    const eId = selectedEmployee.employee_id;
-    const eRecs = records.filter((r) => r.employee_id === eId);
-    const eSess = allSessions.filter((s) => s.employee_id === eId);
-    const eShots = allScreenshots.filter((sh) => sh.employee_id === eId);
-    const actH = eSess.reduce((acc, s) => acc + Number(s.active_seconds || 0), 0) / 3600;
-    const idleH = eSess.reduce((acc, s) => acc + Number(s.idle_seconds || 0), 0) / 3600;
+    const actH = selectedEmpSessions.reduce((acc, s) => acc + Number(s.active_seconds || 0), 0) / 3600;
+    const idleH = selectedEmpSessions.reduce((acc, s) => acc + Number(s.idle_seconds || 0), 0) / 3600;
     return {
-      recCount: eRecs.length,
-      sessCount: eSess.length,
-      shotCount: eShots.length,
+      recCount: selectedEmpRecords.length,
+      sessCount: selectedEmpSessions.length,
+      shotCount: selectedEmpScreenshots.length,
       actH,
       idleH,
     };
-  }, [selectedEmployee, records, allSessions, allScreenshots]);
+  }, [selectedEmpRecords, selectedEmpSessions, selectedEmpScreenshots]);
 
   useEffect(() => {
     let targetList = [];
@@ -1033,24 +1033,6 @@ export default function App() {
                     </button>
                   ))}
                 </div>
-                {selectedReqId && (
-                  <div className="action-row">
-                    <button
-                      type="button"
-                      className="btn btn-success btn-sm"
-                      onClick={() => handleApprove(selectedReqId)}
-                    >
-                      ✓ Approve Selected
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-danger btn-sm"
-                      onClick={() => handleReject(selectedReqId, 'rejected')}
-                    >
-                      ✕ Reject Selected
-                    </button>
-                  </div>
-                )}
               </div>
 
               <div className="table-wrap">
@@ -1062,17 +1044,14 @@ export default function App() {
                       <th>PC ID</th>
                       <th>Hostname / IP</th>
                       <th>Approval</th>
+                      <th>System Status</th>
                       <th>Last Seen</th>
                       <th>Quick Actions</th>
                     </tr>
                   </thead>
                   <tbody>
                     {filteredRequests.map((e) => (
-                      <tr
-                        key={e.employee_id}
-                        className={selectedReqId === e.employee_id ? 'selected-row' : ''}
-                        onClick={() => setSelectedReqId(e.employee_id)}
-                      >
+                      <tr key={e.employee_id}>
                         <td style={{ fontWeight: 700 }}>{e.name}</td>
                         <td>{e.role || '-'}</td>
                         <td>
@@ -1086,8 +1065,15 @@ export default function App() {
                             {String(e.approval_status || '').toUpperCase()}
                           </span>
                         </td>
-                        <td>{e.last_seen_at ? formatDateTimeDmy(e.last_seen_at) : '-'}</td>
-                        <td onClick={(ev) => ev.stopPropagation()}>
+                        <td>
+                          <span className={`pill ${getSystemStatusPill(e.system_status)}`}>
+                            {e.system_status || 'Offline'}
+                          </span>
+                        </td>
+                        <td style={{ whiteSpace: 'nowrap' }}>
+                          {e.last_seen_at ? formatDateTimeDmy(e.last_seen_at) : '-'}
+                        </td>
+                        <td>
                           <div className="action-row">
                             {e.approval_status !== 'approved' && (
                               <button
@@ -1122,7 +1108,7 @@ export default function App() {
                     ))}
                     {filteredRequests.length === 0 && (
                       <tr>
-                        <td colSpan={7} style={{ textAlign: 'center', padding: 28, color: 'var(--muted)' }}>
+                        <td colSpan={8} style={{ textAlign: 'center', padding: 28, color: 'var(--muted)' }}>
                           No workstations match this filter.
                         </td>
                       </tr>
@@ -1200,60 +1186,50 @@ export default function App() {
 
           {/* PAGE 2: EMPLOYEES & WORK */}
           {activePage === 'employees' && (
-            <div className="emp-workspace">
-              <div className="emp-directory">
-                <div className="toolbar">
-                  <h2 className="card-title" style={{ fontSize: 14 }}>All Employees</h2>
-                  <span className="pill pill-blue">{filteredEmployees.length}</span>
-                </div>
-                <input
-                  placeholder="Search name, role, PC ID..."
-                  value={empSearch}
-                  onChange={(e) => setEmpSearch(e.target.value)}
-                />
-                <div className="emp-dir-list">
-                  {filteredEmployees.map((e) => {
-                    const isActive = selectedEmployee?.employee_id === e.employee_id;
-                    const recCnt = records.filter((r) => r.employee_id === e.employee_id).length;
-                    const sessCnt = allSessions.filter((s) => s.employee_id === e.employee_id).length;
-                    const shotCnt = allScreenshots.filter((sh) => sh.employee_id === e.employee_id).length;
-                    return (
-                      <button
-                        key={e.employee_id}
-                        type="button"
-                        className={`emp-dir-item ${isActive ? 'active' : ''}`}
-                        onClick={() => setSelectedEmpId(e.employee_id)}
-                      >
-                        <div className="emp-dir-top">
-                          <span className="emp-dir-name">{e.name}</span>
-                          <span className={`pill ${getApprovalPill(e.approval_status)}`}>
-                            {String(e.approval_status || '').toUpperCase()}
-                          </span>
-                        </div>
-                        <div className="emp-dir-sub">
-                          {e.role || 'Team Member'} • <code>{e.pc_id}</code>
-                        </div>
-                        <div className="emp-dir-counts">
-                          <span>{recCnt} work</span>
-                          <span>• {sessCnt} sessions</span>
-                          <span>• {shotCnt} shots</span>
-                        </div>
-                      </button>
-                    );
-                  })}
-                  {filteredEmployees.length === 0 && (
-                    <div style={{ textAlign: 'center', padding: 24, color: 'var(--muted)' }}>
-                      No employees match search.
+            <div className="emp-detail-stack">
+              <div className="card">
+                <div className="card-header" style={{ marginBottom: 14 }}>
+                  <div>
+                    <h2 className="card-title">
+                      {selectedEmployee ? `${selectedEmployee.name} — Work & Activity` : 'Employees & Work Directory'}
+                    </h2>
+                    <div className="card-sub">
+                      Select an employee and date to inspect daily work details, sessions, and screenshots.
                     </div>
-                  )}
+                  </div>
+                  <div className="action-row">
+                    <select
+                      style={{ width: 200 }}
+                      value={selectedEmpId}
+                      onChange={(e) => setSelectedEmpId(e.target.value)}
+                    >
+                      <option value="">All Employees</option>
+                      {filteredEmployees.map((e) => (
+                        <option key={e.employee_id} value={e.employee_id}>
+                          {e.name}
+                        </option>
+                      ))}
+                    </select>
+                    <DatePickerInput value={empSubDate} onChange={setEmpSubDate} width={155} />
+                    <button type="button" className="btn btn-primary btn-sm" onClick={() => refreshAll()}>
+                      Apply Filter
+                    </button>
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => setEmpSubDate(todayIso())}>
+                      Today
+                    </button>
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => setEmpSubDate(yesterdayIso())}>
+                      Yesterday
+                    </button>
+                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => setEmpSubDate('')}>
+                      All Dates
+                    </button>
+                  </div>
                 </div>
-              </div>
 
-              <div className="emp-detail-stack">
-                {selectedEmployee ? (
+                {employees.length > 0 ? (
                   <>
-                    <div className="card">
-                      <div className="emp-header-row">
+                    <div className="emp-header-row">
+                      {selectedEmployee ? (
                         <div className="emp-identity">
                           <div className="emp-avatar">
                             {String(selectedEmployee.name || 'E')
@@ -1288,8 +1264,27 @@ export default function App() {
                             </div>
                           </div>
                         </div>
+                      ) : (
+                        <div className="emp-identity">
+                          <div className="emp-avatar">ALL</div>
+                          <div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                              <h2 className="card-title" style={{ fontSize: 17 }}>
+                                All Employees ({filteredEmployees.length})
+                              </h2>
+                              <span className="pill pill-blue">
+                                {empSubDate ? `Date: ${formatDateDmy(empSubDate)}` : 'All Dates'}
+                              </span>
+                            </div>
+                            <div className="card-sub">
+                              Pick an employee from the dropdown above to inspect or export individual workbooks.
+                            </div>
+                          </div>
+                        </div>
+                      )}
 
-                        <div className="action-row">
+                      <div className="action-row">
+                        {selectedEmployee && (
                           <button
                             type="button"
                             className="btn btn-ghost btn-sm"
@@ -1297,13 +1292,17 @@ export default function App() {
                           >
                             Edit Profile
                           </button>
-                          <button
-                            type="button"
-                            className="btn btn-primary btn-sm"
-                            onClick={() => openWorkModal(selectedEmployee.employee_id)}
-                          >
-                            + Work Entry
-                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          onClick={() =>
+                            openWorkModal(selectedEmployee?.employee_id || filteredEmployees[0]?.employee_id)
+                          }
+                        >
+                          + Work Entry
+                        </button>
+                        {selectedEmployee && (
                           <button
                             type="button"
                             className="btn btn-success btn-sm"
@@ -1345,420 +1344,395 @@ export default function App() {
                           >
                             Generate Excel
                           </button>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            onClick={async () => {
-                              try {
-                                const res = await api.generateAllExcel();
-                                showToast(`Generated Master + ${res.perUserPaths.length} user workbook(s)`);
-                                await api.openPath(res.masterPath);
-                              } catch (err) {
-                                showToast(err.message, true);
-                              }
-                            }}
-                          >
-                            All Excel
-                          </button>
-                        </div>
-                      </div>
-
-                      <div className="emp-mini-kpis">
-                        <div className="emp-mini-tile">
-                          <div className="emp-mini-label">Work Entries</div>
-                          <div className="emp-mini-val">{selectedEmpStats.recCount}</div>
-                        </div>
-                        <div className="emp-mini-tile">
-                          <div className="emp-mini-label">Sessions</div>
-                          <div className="emp-mini-val">{selectedEmpStats.sessCount}</div>
-                        </div>
-                        <div className="emp-mini-tile">
-                          <div className="emp-mini-label">Active / Idle Time</div>
-                          <div className="emp-mini-val" style={{ fontSize: 15 }}>
-                            {selectedEmpStats.actH.toFixed(1)}h / {selectedEmpStats.idleH.toFixed(1)}h
-                          </div>
-                        </div>
-                        <div className="emp-mini-tile">
-                          <div className="emp-mini-label">Screenshots</div>
-                          <div className="emp-mini-val">{selectedEmpStats.shotCount}</div>
-                        </div>
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={async () => {
+                            try {
+                              const res = await api.generateAllExcel();
+                              showToast(`Generated Master + ${res.perUserPaths.length} user workbook(s)`);
+                              await api.openPath(res.masterPath);
+                            } catch (err) {
+                              showToast(err.message, true);
+                            }
+                          }}
+                        >
+                          All Excel
+                        </button>
                       </div>
                     </div>
 
-                    <div className="card">
-                      <div className="emp-subtabs">
-                        <button
-                          type="button"
-                          className={`emp-subtab ${empDetailTab === 'work' ? 'active' : ''}`}
-                          onClick={() => setEmpDetailTab('work')}
-                        >
-                          Work Details ({selectedEmpStats.recCount})
-                        </button>
-                        <button
-                          type="button"
-                          className={`emp-subtab ${empDetailTab === 'sessions' ? 'active' : ''}`}
-                          onClick={() => setEmpDetailTab('sessions')}
-                        >
-                          Sessions &amp; Shutdowns ({selectedEmpStats.sessCount})
-                        </button>
-                        <button
-                          type="button"
-                          className={`emp-subtab ${empDetailTab === 'screenshots' ? 'active' : ''}`}
-                          onClick={() => setEmpDetailTab('screenshots')}
-                        >
-                          Screenshots ({selectedEmpStats.shotCount})
-                        </button>
+                    <div className="emp-mini-kpis">
+                      <div className="emp-mini-tile">
+                        <div className="emp-mini-label">Work Entries</div>
+                        <div className="emp-mini-val">{selectedEmpStats.recCount}</div>
                       </div>
-
-                      {empDetailTab === 'work' && (
-                        <>
-                          <div className="toolbar" style={{ marginBottom: 12 }}>
-                            <div className="filter-pills-row">
-                              {['all', ...STATUS_OPTIONS.map((s) => s.value)].map((st) => (
-                                <button
-                                  key={st}
-                                  type="button"
-                                  className={`filter-pill ${recordStatusFilter === st ? 'active' : ''}`}
-                                  onClick={() => setRecordStatusFilter(st)}
-                                >
-                                  {st === 'all' ? 'All Entries' : st}
-                                </button>
-                              ))}
-                            </div>
-                            <input
-                              placeholder="Filter project, task, date..."
-                              style={{ width: 220 }}
-                              value={recordSearch}
-                              onChange={(e) => setRecordSearch(e.target.value)}
-                            />
-                          </div>
-
-                          <div className="table-wrap">
-                            <table>
-                              <thead>
-                                <tr>
-                                  <th>Date</th>
-                                  <th>Project(s)</th>
-                                  <th>Project Start</th>
-                                  <th>Completed At</th>
-                                  <th>Office In</th>
-                                  <th>Desktop Start</th>
-                                  <th>System Exit</th>
-                                  <th>Lunch Time</th>
-                                  <th>Hrs</th>
-                                  <th>Status</th>
-                                  <th>Task / Progress</th>
-                                  <th>Action</th>
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {selectedEmpRecords.map((r) => {
-                                  const projList = getProjectList(r);
-                                  return (
-                                    <tr
-                                      key={r.record_id || `${r.employee_id}_${r.work_date}`}
-                                      onDoubleClick={() => openWorkModal(r.employee_id, r)}
-                                    >
-                                      <td style={{ whiteSpace: 'nowrap' }}>{formatDateDmy(r.work_date)}</td>
-                                      <td>
-                                        {projList.length > 0 ? (
-                                          <div className="project-chips">
-                                            {projList.map((p) => (
-                                              <span key={p} className="project-chip">
-                                                {p}
-                                              </span>
-                                            ))}
-                                          </div>
-                                        ) : (
-                                          '-'
-                                        )}
-                                      </td>
-                                      <td style={{ whiteSpace: 'nowrap' }}>
-                                        {r.started_at ? formatDateTimeDmy(r.started_at) : '-'}
-                                      </td>
-                                      <td style={{ whiteSpace: 'nowrap' }}>
-                                        {r.completed_at ? formatDateTimeDmy(r.completed_at) : '-'}
-                                      </td>
-                                      <td>{r.office_in || '-'}</td>
-                                      <td>{r.desktop_in || '-'}</td>
-                                      <td>{r.system_out || '-'}</td>
-                                      <td style={{ whiteSpace: 'nowrap' }}>
-                                        {r.lunch_time || '1:30 PM to 2:30 PM'}
-                                      </td>
-                                      <td>{r.work_hours ?? '-'}</td>
-                                      <td>
-                                        <span className={`pill ${getStatusPillClass(r.status)}`}>
-                                          {r.status || '-'}
-                                        </span>
-                                      </td>
-                                      <td
-                                        style={{
-                                          maxWidth: 210,
-                                          overflow: 'hidden',
-                                          textOverflow: 'ellipsis',
-                                          whiteSpace: 'nowrap',
-                                        }}
-                                      >
-                                        {r.task || '-'}
-                                      </td>
-                                      <td>
-                                        {r.delete_status === 'pending_delete' ? (
-                                          <div className="action-row">
-                                            <span className="pill pill-warn">Delete Requested</span>
-                                            <button
-                                              type="button"
-                                              className="btn btn-danger btn-xs"
-                                              onClick={() => setDeleteConfirmModal({ record: r, action: 'approve_delete' })}
-                                            >
-                                              ✓ Confirm Delete
-                                            </button>
-                                            <button
-                                              type="button"
-                                              className="btn btn-ghost btn-xs"
-                                              onClick={() => setDeleteConfirmModal({ record: r, action: 'reject_delete' })}
-                                            >
-                                              ✕ Keep
-                                            </button>
-                                          </div>
-                                        ) : (
-                                          <div className="action-row">
-                                            <button
-                                              type="button"
-                                              className="btn btn-ghost btn-xs"
-                                              onClick={() => openWorkModal(r.employee_id, r)}
-                                            >
-                                              Edit
-                                            </button>
-                                            <button
-                                              type="button"
-                                              className="btn btn-ghost btn-xs"
-                                              style={{ color: 'var(--danger)' }}
-                                              onClick={() => setDeleteConfirmModal({ record: r, action: 'approve_delete' })}
-                                            >
-                                              Delete
-                                            </button>
-                                          </div>
-                                        )}
-                                      </td>
-                                    </tr>
-                                  );
-                                })}
-                                {selectedEmpRecords.length === 0 && (
-                                  <tr>
-                                    <td colSpan={12} style={{ textAlign: 'center', padding: 28, color: 'var(--muted)' }}>
-                                      No work records logged for {selectedEmployee.name}. Click &ldquo;+ Work Entry&rdquo; to add one.
-                                    </td>
-                                  </tr>
-                                )}
-                              </tbody>
-                            </table>
-                          </div>
-                        </>
-                      )}
-
-                      {empDetailTab === 'sessions' && (
-                        <>
-                          <div className="toolbar" style={{ marginBottom: 12 }}>
-                            <div style={{ fontSize: 12, color: 'var(--muted)' }}>
-                              Showing {selectedEmpSessions.length} session(s) for {selectedEmployee.name}
-                            </div>
-                            <div className="action-row">
-                              <DatePickerInput value={empSubDate} onChange={setEmpSubDate} width={145} />
-                              <button
-                                type="button"
-                                className="btn btn-ghost btn-xs"
-                                onClick={() => setEmpSubDate('')}
-                              >
-                                All Dates
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-ghost btn-xs"
-                                onClick={() => setEmpSubDate(todayIso())}
-                              >
-                                Today
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-ghost btn-xs"
-                                onClick={() => setEmpSubDate(yesterdayIso())}
-                              >
-                                Yesterday
-                              </button>
-                            </div>
-                          </div>
-
-                          <div className="table-wrap">
-                            <table>
-                              <thead>
-                                <tr>
-                                  <th>Date</th>
-                                  <th>PC ID</th>
-                                  <th>Login Start</th>
-                                  <th>System Close</th>
-                                  <th>Reason</th>
-                                  <th>Active Time</th>
-                                  <th>Idle Time</th>
-                                  <th>Activity Ratio</th>
-                                  <th>Shots</th>
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {selectedEmpSessions.map((s) => {
-                                  const act = Number(s.active_seconds || 0);
-                                  const idle = Number(s.idle_seconds || 0);
-                                  const tot = Math.max(1, act + idle);
-                                  const pct = Math.round((act / tot) * 100);
-                                  return (
-                                    <tr key={s.session_id}>
-                                      <td>{formatDateDmy(s.work_date)}</td>
-                                      <td>
-                                        <code>{s.pc_id}</code>
-                                      </td>
-                                      <td>{formatDateTimeDmy(s.login_at)}</td>
-                                      <td>{s.logout_at ? formatDateTimeDmy(s.logout_at) : <span className="pill pill-ok">Running</span>}</td>
-                                      <td>
-                                        <span className="pill pill-muted">{formatSessionReason(s.logout_reason)}</span>
-                                      </td>
-                                      <td>
-                                        {fmtDuration(act)}
-                                        {Number(s.render_seconds || 0) > 0 && (
-                                          <div>
-                                            <span className="pill pill-info" style={{ marginTop: 4 }}>
-                                              Render: {fmtDuration(s.render_seconds)}
-                                            </span>
-                                          </div>
-                                        )}
-                                      </td>
-                                      <td>{fmtDuration(idle)}</td>
-                                      <td>
-                                        <div className="ratio-wrap">
-                                          <div className="ratio-track">
-                                            <div className="ratio-active" style={{ width: `${pct}%` }} />
-                                          </div>
-                                          <div className="ratio-labels">
-                                            <span>{pct}% active</span>
-                                            <span>{100 - pct}% idle</span>
-                                          </div>
-                                        </div>
-                                      </td>
-                                      <td>{s.screenshot_count}</td>
-                                    </tr>
-                                  );
-                                })}
-                                {selectedEmpSessions.length === 0 && (
-                                  <tr>
-                                    <td colSpan={9} style={{ textAlign: 'center', padding: 28, color: 'var(--muted)' }}>
-                                      No sessions recorded for {selectedEmployee.name} in this date filter.
-                                    </td>
-                                  </tr>
-                                )}
-                              </tbody>
-                            </table>
-                          </div>
-                        </>
-                      )}
-
-                      {empDetailTab === 'screenshots' && (
-                        <>
-                          <div className="toolbar" style={{ marginBottom: 12 }}>
-                            <div style={{ fontSize: 12, color: 'var(--muted)' }}>
-                              Click any capture to zoom fullscreen or save/delete.
-                            </div>
-                            <div className="action-row">
-                              <DatePickerInput value={empSubDate} onChange={setEmpSubDate} width={145} />
-                              <button
-                                type="button"
-                                className="btn btn-ghost btn-xs"
-                                onClick={() => setEmpSubDate('')}
-                              >
-                                All Dates
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-ghost btn-xs"
-                                onClick={() => setEmpSubDate(todayIso())}
-                              >
-                                Today
-                              </button>
-                            </div>
-                          </div>
-
-                          <div className="shot-grid" style={{ maxHeight: 460 }}>
-                            {selectedEmpScreenshots.map((sh) => {
-                              const thumbUrl = shotThumbs[sh.screenshot_id] || '';
-                              const timeLabel = String(sh.captured_at || '').slice(11, 19) || sh.work_date;
-                              const fileName = String(sh.rel_path || '').split('/').pop() || sh.rel_path;
-                              return (
-                                <div
-                                  key={sh.screenshot_id}
-                                  className={`shot-thumb-card ${selectedShotId === sh.screenshot_id ? 'active' : ''}`}
-                                  onClick={() => {
-                                    setSelectedShotId(sh.screenshot_id);
-                                    setLightboxOpen(true);
-                                  }}
-                                >
-                                  <div className="shot-card-media">
-                                    {thumbUrl ? (
-                                      <img src={thumbUrl} alt={fileName} className="shot-card-img" />
-                                    ) : (
-                                      <span>Loading preview...</span>
-                                    )}
-                                    <span className="shot-card-source">{sh.source || 'auto'}</span>
-                                    <span className="shot-card-time">{timeLabel}</span>
-                                  </div>
-                                  <div className="shot-card-body">
-                                    <div className="shot-card-name">{formatDateDmy(sh.work_date)}</div>
-                                    <div className="shot-card-meta">
-                                      {sh.project || fileName}
-                                    </div>
-                                    <div
-                                      className="action-row"
-                                      style={{ marginTop: 4 }}
-                                      onClick={(ev) => ev.stopPropagation()}
-                                    >
-                                      <button
-                                        type="button"
-                                        className="btn btn-ghost btn-xs"
-                                        onClick={async () => {
-                                          const out = await api.saveScreenshotCopy(sh.screenshot_id, fileName);
-                                          if (out) showToast(`Saved copy to ${out}`);
-                                        }}
-                                      >
-                                        Save
-                                      </button>
-                                      <button
-                                        type="button"
-                                        className="btn btn-danger btn-xs"
-                                        onClick={async () => {
-                                          await api.deleteScreenshot(sh.screenshot_id);
-                                          await refreshAll();
-                                          showToast('Screenshot deleted');
-                                        }}
-                                      >
-                                        Delete
-                                      </button>
-                                    </div>
-                                  </div>
-                                </div>
-                              );
-                            })}
-                            {selectedEmpScreenshots.length === 0 && (
-                              <div style={{ gridColumn: '1 / -1', textAlign: 'center', padding: 36, color: 'var(--muted)' }}>
-                                No screenshots captured for {selectedEmployee.name} in this filter.
-                              </div>
-                            )}
-                          </div>
-                        </>
-                      )}
+                      <div className="emp-mini-tile">
+                        <div className="emp-mini-label">Sessions</div>
+                        <div className="emp-mini-val">{selectedEmpStats.sessCount}</div>
+                      </div>
+                      <div className="emp-mini-tile">
+                        <div className="emp-mini-label">Active / Idle Time</div>
+                        <div className="emp-mini-val" style={{ fontSize: 15 }}>
+                          {selectedEmpStats.actH.toFixed(1)}h / {selectedEmpStats.idleH.toFixed(1)}h
+                        </div>
+                      </div>
+                      <div className="emp-mini-tile">
+                        <div className="emp-mini-label">Screenshots</div>
+                        <div className="emp-mini-val">{selectedEmpStats.shotCount}</div>
+                      </div>
                     </div>
                   </>
                 ) : (
-                  <div className="card" style={{ textAlign: 'center', padding: 48, color: 'var(--muted)' }}>
+                  <div style={{ textAlign: 'center', padding: 36, color: 'var(--muted)' }}>
                     No employees registered yet.
                   </div>
                 )}
               </div>
+
+              {employees.length > 0 && (
+                <div className="card">
+                  <div className="emp-subtabs">
+                    <button
+                      type="button"
+                      className={`emp-subtab ${empDetailTab === 'work' ? 'active' : ''}`}
+                      onClick={() => setEmpDetailTab('work')}
+                    >
+                      Work Details ({selectedEmpStats.recCount})
+                    </button>
+                    <button
+                      type="button"
+                      className={`emp-subtab ${empDetailTab === 'sessions' ? 'active' : ''}`}
+                      onClick={() => setEmpDetailTab('sessions')}
+                    >
+                      Sessions &amp; Shutdowns ({selectedEmpStats.sessCount})
+                    </button>
+                    <button
+                      type="button"
+                      className={`emp-subtab ${empDetailTab === 'screenshots' ? 'active' : ''}`}
+                      onClick={() => setEmpDetailTab('screenshots')}
+                    >
+                      Screenshots ({selectedEmpStats.shotCount})
+                    </button>
+                  </div>
+
+                  {empDetailTab === 'work' && (
+                    <>
+                      <div className="toolbar" style={{ marginBottom: 12 }}>
+                        <div className="filter-pills-row">
+                          {['all', ...STATUS_OPTIONS.map((s) => s.value)].map((st) => (
+                            <button
+                              key={st}
+                              type="button"
+                              className={`filter-pill ${recordStatusFilter === st ? 'active' : ''}`}
+                              onClick={() => setRecordStatusFilter(st)}
+                            >
+                              {st === 'all' ? 'All Entries' : st}
+                            </button>
+                          ))}
+                        </div>
+                        <input
+                          placeholder="Filter project, task, date..."
+                          style={{ width: 220 }}
+                          value={recordSearch}
+                          onChange={(e) => setRecordSearch(e.target.value)}
+                        />
+                      </div>
+
+                      <div className="table-wrap">
+                        <table>
+                          <thead>
+                            <tr>
+                              {!selectedEmployee && <th>Employee</th>}
+                              <th>Date</th>
+                              <th>Project(s)</th>
+                              <th>Project Start</th>
+                              <th>Completed At</th>
+                              <th>Office In</th>
+                              <th>Desktop Start</th>
+                              <th>System Exit</th>
+                              <th>Lunch Time</th>
+                              <th>Hrs</th>
+                              <th>Status</th>
+                              <th>Task / Progress</th>
+                              <th>Action</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {selectedEmpRecords.map((r) => {
+                              const projList = getProjectList(r);
+                              return (
+                                <tr
+                                  key={r.record_id || `${r.employee_id}_${r.work_date}`}
+                                  onDoubleClick={() => openWorkModal(r.employee_id, r)}
+                                >
+                                  {!selectedEmployee && (
+                                    <td style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
+                                      {r.employee_name || r.employee_id}
+                                    </td>
+                                  )}
+                                  <td style={{ whiteSpace: 'nowrap' }}>{formatDateDmy(r.work_date)}</td>
+                                  <td>
+                                    {projList.length > 0 ? (
+                                      <div className="project-chips">
+                                        {projList.map((p) => (
+                                          <span key={p} className="project-chip">
+                                            {p}
+                                          </span>
+                                        ))}
+                                      </div>
+                                    ) : (
+                                      '-'
+                                    )}
+                                  </td>
+                                  <td style={{ whiteSpace: 'nowrap' }}>
+                                    {r.started_at ? formatDateTimeDmy(r.started_at) : '-'}
+                                  </td>
+                                  <td style={{ whiteSpace: 'nowrap' }}>
+                                    {r.completed_at ? formatDateTimeDmy(r.completed_at) : '-'}
+                                  </td>
+                                  <td>{r.office_in || '-'}</td>
+                                  <td>{r.desktop_in || '-'}</td>
+                                  <td>{r.system_out || '-'}</td>
+                                  <td style={{ whiteSpace: 'nowrap' }}>
+                                    {r.lunch_time || '1:30 PM to 2:30 PM'}
+                                  </td>
+                                  <td>{r.work_hours ?? '-'}</td>
+                                  <td>
+                                    <span className={`pill ${getStatusPillClass(r.status)}`}>
+                                      {r.status || '-'}
+                                    </span>
+                                  </td>
+                                  <td
+                                    style={{
+                                      maxWidth: 210,
+                                      overflow: 'hidden',
+                                      textOverflow: 'ellipsis',
+                                      whiteSpace: 'nowrap',
+                                    }}
+                                  >
+                                    {r.task || '-'}
+                                  </td>
+                                  <td>
+                                    {r.delete_status === 'pending_delete' ? (
+                                      <div className="action-row">
+                                        <span className="pill pill-warn">Delete Requested</span>
+                                        <button
+                                          type="button"
+                                          className="btn btn-danger btn-xs"
+                                          onClick={() => setDeleteConfirmModal({ record: r, action: 'approve_delete' })}
+                                        >
+                                          ✓ Confirm Delete
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="btn btn-ghost btn-xs"
+                                          onClick={() => setDeleteConfirmModal({ record: r, action: 'reject_delete' })}
+                                        >
+                                          ✕ Keep
+                                        </button>
+                                      </div>
+                                    ) : (
+                                      <div className="action-row">
+                                        <button
+                                          type="button"
+                                          className="btn btn-ghost btn-xs"
+                                          onClick={() => openWorkModal(r.employee_id, r)}
+                                        >
+                                          Edit
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="btn btn-ghost btn-xs"
+                                          style={{ color: 'var(--danger)' }}
+                                          onClick={() => setDeleteConfirmModal({ record: r, action: 'approve_delete' })}
+                                        >
+                                          Delete
+                                        </button>
+                                      </div>
+                                    )}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                            {selectedEmpRecords.length === 0 && (
+                              <tr>
+                                <td colSpan={selectedEmployee ? 12 : 13} style={{ textAlign: 'center', padding: 28, color: 'var(--muted)' }}>
+                                  No work records logged for {selectedEmployee ? selectedEmployee.name : 'this selection'}. Click &ldquo;+ Work Entry&rdquo; to add one.
+                                </td>
+                              </tr>
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    </>
+                  )}
+
+                  {empDetailTab === 'sessions' && (
+                    <>
+                      <div className="toolbar" style={{ marginBottom: 12 }}>
+                        <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+                          Showing {selectedEmpSessions.length} session(s) for {selectedEmployee ? selectedEmployee.name : 'All Employees'}
+                          {empSubDate ? ` on ${formatDateDmy(empSubDate)}` : ''}
+                        </div>
+                      </div>
+
+                      <div className="table-wrap">
+                        <table>
+                          <thead>
+                            <tr>
+                              {!selectedEmployee && <th>Employee</th>}
+                              <th>Date</th>
+                              <th>PC ID</th>
+                              <th>Login Start</th>
+                              <th>System Close</th>
+                              <th>Reason</th>
+                              <th>Active Time</th>
+                              <th>Idle Time</th>
+                              <th>Activity Ratio</th>
+                              <th>Shots</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {selectedEmpSessions.map((s) => {
+                              const act = Number(s.active_seconds || 0);
+                              const idle = Number(s.idle_seconds || 0);
+                              const tot = Math.max(1, act + idle);
+                              const pct = Math.round((act / tot) * 100);
+                              return (
+                                <tr key={s.session_id}>
+                                  {!selectedEmployee && (
+                                    <td style={{ fontWeight: 700 }}>{s.employee_name || s.employee_id}</td>
+                                  )}
+                                  <td>{formatDateDmy(s.work_date)}</td>
+                                  <td>
+                                    <code>{s.pc_id}</code>
+                                  </td>
+                                  <td>{formatDateTimeDmy(s.login_at)}</td>
+                                  <td>{s.logout_at ? formatDateTimeDmy(s.logout_at) : <span className="pill pill-ok">Running</span>}</td>
+                                  <td>
+                                    <span className="pill pill-muted">{formatSessionReason(s.logout_reason)}</span>
+                                  </td>
+                                  <td>
+                                    {fmtDuration(act)}
+                                    {Number(s.render_seconds || 0) > 0 && (
+                                      <div>
+                                        <span className="pill pill-info" style={{ marginTop: 4 }}>
+                                          Render: {fmtDuration(s.render_seconds)}
+                                        </span>
+                                      </div>
+                                    )}
+                                  </td>
+                                  <td>{fmtDuration(idle)}</td>
+                                  <td>
+                                    <div className="ratio-wrap">
+                                      <div className="ratio-track">
+                                        <div className="ratio-active" style={{ width: `${pct}%` }} />
+                                      </div>
+                                      <div className="ratio-labels">
+                                        <span>{pct}% active</span>
+                                        <span>{100 - pct}% idle</span>
+                                      </div>
+                                    </div>
+                                  </td>
+                                  <td>{s.screenshot_count}</td>
+                                </tr>
+                              );
+                            })}
+                            {selectedEmpSessions.length === 0 && (
+                              <tr>
+                                <td colSpan={selectedEmployee ? 9 : 10} style={{ textAlign: 'center', padding: 28, color: 'var(--muted)' }}>
+                                  No sessions recorded for {selectedEmployee ? selectedEmployee.name : 'this selection'} in this date filter.
+                                </td>
+                              </tr>
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+                    </>
+                  )}
+
+                  {empDetailTab === 'screenshots' && (
+                    <>
+                      <div className="toolbar" style={{ marginBottom: 12 }}>
+                        <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+                          Showing {selectedEmpScreenshots.length} capture(s) • Click any capture to zoom fullscreen or save/delete.
+                        </div>
+                      </div>
+
+                      <div className="shot-grid" style={{ maxHeight: 460 }}>
+                        {selectedEmpScreenshots.map((sh) => {
+                          const thumbUrl = shotThumbs[sh.screenshot_id] || '';
+                          const timeLabel = String(sh.captured_at || '').slice(11, 19) || sh.work_date;
+                          const fileName = String(sh.rel_path || '').split('/').pop() || sh.rel_path;
+                          return (
+                            <div
+                              key={sh.screenshot_id}
+                              className={`shot-thumb-card ${selectedShotId === sh.screenshot_id ? 'active' : ''}`}
+                              onClick={() => {
+                                setSelectedShotId(sh.screenshot_id);
+                                setLightboxOpen(true);
+                              }}
+                            >
+                              <div className="shot-card-media">
+                                {thumbUrl ? (
+                                  <img src={thumbUrl} alt={fileName} className="shot-card-img" />
+                                ) : (
+                                  <span>Loading preview...</span>
+                                )}
+                                <span className="shot-card-source">{sh.source || 'auto'}</span>
+                                <span className="shot-card-time">{timeLabel}</span>
+                              </div>
+                              <div className="shot-card-body">
+                                <div className="shot-card-name">
+                                  {!selectedEmployee ? `${sh.employee_name || ''} • ` : ''}
+                                  {formatDateDmy(sh.work_date)}
+                                </div>
+                                <div className="shot-card-meta">
+                                  {sh.project || fileName}
+                                </div>
+                                <div
+                                  className="action-row"
+                                  style={{ marginTop: 4 }}
+                                  onClick={(ev) => ev.stopPropagation()}
+                                >
+                                  <button
+                                    type="button"
+                                    className="btn btn-ghost btn-xs"
+                                    onClick={async () => {
+                                      const out = await api.saveScreenshotCopy(sh.screenshot_id, fileName);
+                                      if (out) showToast(`Saved copy to ${out}`);
+                                    }}
+                                  >
+                                    Save
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-danger btn-xs"
+                                    onClick={async () => {
+                                      await api.deleteScreenshot(sh.screenshot_id);
+                                      await refreshAll();
+                                      showToast('Screenshot deleted');
+                                    }}
+                                  >
+                                    Delete
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                        {selectedEmpScreenshots.length === 0 && (
+                          <div style={{ gridColumn: '1 / -1', textAlign: 'center', padding: 36, color: 'var(--muted)' }}>
+                            No screenshots captured for {selectedEmployee ? selectedEmployee.name : 'this selection'} in this filter.
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -2136,262 +2110,363 @@ export default function App() {
           )}
 
           {/* PAGE 5: SCREENSHOTS */}
-          {activePage === 'screenshots' && (
-            <div className="card">
-              <div className="card-header">
-                <div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                    <h2 className="card-title">Screenshots Gallery</h2>
-                    <span className="pill pill-blue">{screenshots.length} capture(s)</span>
+          {activePage === 'screenshots' && (() => {
+            const shotSelectedEmp = employees.find((e) => e.employee_id === shotEmpId) || null;
+            const todayKey = todayIso();
+            return (
+              <div className="emp-workspace">
+                <div className="emp-directory">
+                  <div className="toolbar">
+                    <h2 className="card-title" style={{ fontSize: 14 }}>All Employees</h2>
+                    <span className="pill pill-blue">{filteredEmployees.length}</span>
                   </div>
-                  <div className="card-sub">
-                    Browse captures in visual Grid or Table mode. Click any thumbnail to inspect or zoom fullscreen.
-                  </div>
-                </div>
-                <div className="action-row">
-                  <select
-                    style={{ width: 175 }}
-                    value={shotEmpId}
-                    onChange={(e) => loadScreenshots(shotDate, e.target.value)}
-                  >
-                    <option value="">All Employees</option>
-                    {employees.map((e) => (
-                      <option key={e.employee_id} value={e.employee_id}>
-                        {e.name}
-                      </option>
-                    ))}
-                  </select>
-                  <DatePickerInput value={shotDate} onChange={setShotDate} width={145} />
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    onClick={() => loadScreenshots(shotDate, shotEmpId)}
-                  >
-                    Apply
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    onClick={() => loadScreenshots(todayIso(), shotEmpId)}
-                  >
-                    Today
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    onClick={() => loadScreenshots('', shotEmpId)}
-                  >
-                    All Dates
-                  </button>
-                  <div className="segmented-toggle">
+                  <input
+                    placeholder="Search name, role, PC ID..."
+                    value={empSearch}
+                    onChange={(e) => setEmpSearch(e.target.value)}
+                  />
+                  <div className="emp-dir-list">
                     <button
                       type="button"
-                      className={`segmented-btn ${shotViewMode === 'grid' ? 'active' : ''}`}
-                      onClick={() => setShotViewMode('grid')}
+                      className={`emp-dir-item ${!shotEmpId ? 'active' : ''}`}
+                      onClick={() => loadScreenshots(shotDate, '')}
                     >
-                      ⊞ Grid
-                    </button>
-                    <button
-                      type="button"
-                      className={`segmented-btn ${shotViewMode === 'table' ? 'active' : ''}`}
-                      onClick={() => setShotViewMode('table')}
-                    >
-                      ☰ Table
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              <div className="shot-layout">
-                <div>
-                  {shotViewMode === 'grid' ? (
-                    <div className="shot-grid">
-                      {screenshots.map((sh) => {
-                        const thumbUrl = shotThumbs[sh.screenshot_id] || '';
-                        const timeLabel = String(sh.captured_at || '').slice(11, 19) || sh.work_date;
-                        const fileName = String(sh.rel_path || '').split('/').pop() || sh.rel_path;
-                        return (
-                          <button
-                            key={sh.screenshot_id}
-                            type="button"
-                            className={`shot-thumb-card ${selectedShotId === sh.screenshot_id ? 'active' : ''}`}
-                            onClick={() => setSelectedShotId(sh.screenshot_id)}
-                            onDoubleClick={() => {
-                              setSelectedShotId(sh.screenshot_id);
-                              setLightboxOpen(true);
-                            }}
-                          >
-                            <div className="shot-card-media">
-                              {thumbUrl ? (
-                                <img src={thumbUrl} alt={fileName} className="shot-card-img" />
-                              ) : (
-                                <span>Loading thumbnail...</span>
-                              )}
-                              <span className="shot-card-source">{sh.source || 'auto'}</span>
-                              <span className="shot-card-time">{timeLabel}</span>
-                            </div>
-                            <div className="shot-card-body">
-                              <div className="shot-card-name">{sh.employee_name}</div>
-                              <div className="shot-card-meta">
-                                {formatDateDmy(sh.work_date)}
-                                {sh.project ? ` • ${sh.project}` : ''}
-                              </div>
-                            </div>
-                          </button>
-                        );
-                      })}
-                      {screenshots.length === 0 && (
-                        <div style={{ gridColumn: '1 / -1', textAlign: 'center', padding: 48, color: 'var(--muted)' }}>
-                          No captures found for this date or employee filter.
-                        </div>
-                      )}
-                    </div>
-                  ) : (
-                    <div className="table-wrap" style={{ maxHeight: 540, overflowY: 'auto' }}>
-                      <table>
-                        <thead>
-                          <tr>
-                            <th>Employee</th>
-                            <th>Date</th>
-                            <th>Time</th>
-                            <th>Source</th>
-                            <th>File</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {screenshots.map((sh) => (
-                            <tr
-                              key={sh.screenshot_id}
-                              className={selectedShotId === sh.screenshot_id ? 'selected-row' : ''}
-                              onClick={() => setSelectedShotId(sh.screenshot_id)}
-                            >
-                              <td style={{ fontWeight: 700 }}>{sh.employee_name}</td>
-                              <td>{formatDateDmy(sh.work_date)}</td>
-                              <td>{String(sh.captured_at || '').slice(11, 19) || sh.captured_at}</td>
-                              <td>
-                                <span className="pill pill-blue">{sh.source || 'auto'}</span>
-                              </td>
-                              <td style={{ maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                {String(sh.rel_path || '').split('/').pop() || sh.rel_path}
-                              </td>
-                            </tr>
-                          ))}
-                          {screenshots.length === 0 && (
-                            <tr>
-                              <td colSpan={5} style={{ textAlign: 'center', padding: 30, color: 'var(--muted)' }}>
-                                No captures found.
-                              </td>
-                            </tr>
-                          )}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </div>
-
-                <div className="shot-inspector">
-                  <div className="shot-inspector-head">
-                    <div>
-                      <div style={{ fontWeight: 800, fontSize: 13.5 }}>
-                        {selectedShot ? selectedShot.employee_name : 'Capture Inspector'}
+                      <div className="emp-dir-top">
+                        <span className="emp-dir-name">All Employees</span>
+                        <span className="pill pill-blue">{allScreenshots.length}</span>
                       </div>
-                      <div style={{ fontSize: 11.5, color: 'var(--muted)' }}>
-                        {selectedShot
-                          ? `${formatDateDmy(selectedShot.work_date)} • ${formatDateTimeDmy(selectedShot.captured_at)}`
-                          : 'Select a thumbnail to inspect'}
+                      <div className="emp-dir-sub">Combined studio screenshot archive</div>
+                      <div className="emp-dir-counts">
+                        <span>{allScreenshots.filter((sh) => sh.work_date === todayKey).length} today</span>
+                        <span>• {allScreenshots.length} total</span>
                       </div>
-                    </div>
-                    <div className="action-row">
-                      {screenshots.length > 1 && (
-                        <>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-xs"
-                            onClick={() => stepSelectedShot(-1)}
-                          >
-                            ‹ Prev
-                          </button>
-                          <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--muted)' }}>
-                            {selectedShotIndex >= 0 ? `${selectedShotIndex + 1} / ${screenshots.length}` : ''}
-                          </span>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-xs"
-                            onClick={() => stepSelectedShot(1)}
-                          >
-                            Next ›
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </div>
+                    </button>
 
-                  <div className="shot-preview-box">
-                    {shotPreviewUrl ? (
-                      <>
-                        <img
-                          src={shotPreviewUrl}
-                          alt="Screenshot"
-                          className="shot-preview-img"
-                          onClick={() => setLightboxOpen(true)}
-                        />
-                        <span className="shot-zoom-hint">Click image to zoom fullscreen</span>
-                      </>
-                    ) : (
-                      <div style={{ color: '#94a3b8', padding: 40, textAlign: 'center' }}>
-                        {selectedShot ? 'Loading screenshot preview...' : 'Select a capture from the gallery'}
+                    {filteredEmployees.map((e) => {
+                      const isActive = shotEmpId === e.employee_id;
+                      const eShots = allScreenshots.filter((sh) => sh.employee_id === e.employee_id);
+                      const eTodayShots = eShots.filter((sh) => sh.work_date === todayKey).length;
+                      return (
+                        <button
+                          key={e.employee_id}
+                          type="button"
+                          className={`emp-dir-item ${isActive ? 'active' : ''}`}
+                          onClick={() => loadScreenshots(shotDate, e.employee_id)}
+                        >
+                          <div className="emp-dir-top">
+                            <span className="emp-dir-name">{e.name}</span>
+                            <span className={`pill ${getApprovalPill(e.approval_status)}`}>
+                              {String(e.approval_status || '').toUpperCase()}
+                            </span>
+                          </div>
+                          <div className="emp-dir-sub">
+                            {e.role || 'Team Member'} • <code>{e.pc_id}</code>
+                          </div>
+                          <div className="emp-dir-counts">
+                            <span>{eShots.length} shots</span>
+                            <span>• {eTodayShots} today</span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                    {filteredEmployees.length === 0 && (
+                      <div style={{ textAlign: 'center', padding: 24, color: 'var(--muted)' }}>
+                        No employees match search.
                       </div>
                     )}
                   </div>
+                </div>
 
-                  <div className="shot-inspector-foot">
-                    <div className="shot-file-path" title={selectedShot?.rel_path || ''}>
-                      {selectedShot ? selectedShot.rel_path : 'No file selected'}
+                <div className="emp-detail-stack">
+                  <div className="card">
+                    <div className="emp-header-row" style={{ marginBottom: 14 }}>
+                      {shotSelectedEmp ? (
+                        <div className="emp-identity">
+                          <div className="emp-avatar">
+                            {String(shotSelectedEmp.name || 'E')
+                              .split(/\s+/)
+                              .slice(0, 2)
+                              .map((w) => w[0]?.toUpperCase() || '')
+                              .join('')}
+                          </div>
+                          <div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                              <h2 className="card-title" style={{ fontSize: 17 }}>
+                                {shotSelectedEmp.name} — Screenshots
+                              </h2>
+                              <span className="pill pill-blue">{screenshots.length} capture(s)</span>
+                            </div>
+                            <div className="card-sub">
+                              {shotSelectedEmp.role || 'Team Member'} • PC: <code>{shotSelectedEmp.pc_id}</code>
+                            </div>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="emp-identity">
+                          <div className="emp-avatar">ALL</div>
+                          <div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                              <h2 className="card-title" style={{ fontSize: 17 }}>
+                                Screenshots Gallery — All Employees
+                              </h2>
+                              <span className="pill pill-blue">{screenshots.length} capture(s)</span>
+                            </div>
+                            <div className="card-sub">
+                              Select an employee on the left or filter by date below. Double-click any capture to zoom fullscreen.
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="segmented-toggle">
+                        <button
+                          type="button"
+                          className={`segmented-btn ${shotViewMode === 'grid' ? 'active' : ''}`}
+                          onClick={() => setShotViewMode('grid')}
+                        >
+                          ⊞ Grid
+                        </button>
+                        <button
+                          type="button"
+                          className={`segmented-btn ${shotViewMode === 'table' ? 'active' : ''}`}
+                          onClick={() => setShotViewMode('table')}
+                        >
+                          ☰ Table
+                        </button>
+                      </div>
                     </div>
-                    <div className="action-row">
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-xs"
-                        disabled={!shotPreviewUrl}
-                        onClick={() => setLightboxOpen(true)}
-                      >
-                        ⛶ Fullscreen
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-xs"
-                        disabled={!selectedShotId}
-                        onClick={async () => {
-                          if (!selectedShotId) return;
-                          const out = await api.saveScreenshotCopy(
-                            selectedShotId,
-                            selectedShot?.rel_path?.split('/').pop() || 'screenshot.png'
-                          );
-                          if (out) showToast(`Saved copy to ${out}`);
-                        }}
-                      >
-                        Save Copy
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-danger btn-xs"
-                        disabled={!selectedShotId}
-                        onClick={async () => {
-                          if (!selectedShotId) return;
-                          await api.deleteScreenshot(selectedShotId);
-                          setSelectedShotId('');
-                          await loadScreenshots(shotDate, shotEmpId);
-                          showToast('Screenshot deleted');
-                        }}
-                      >
-                        Delete
-                      </button>
+
+                    <div className="toolbar" style={{ marginBottom: 14 }}>
+                      <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+                        Showing {screenshots.length} capture(s)
+                        {shotDate ? ` on ${formatDateDmy(shotDate)}` : ' across all dates'}
+                      </div>
+                      <div className="action-row">
+                        <DatePickerInput value={shotDate} onChange={setShotDate} width={145} />
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          onClick={() => loadScreenshots(shotDate, shotEmpId)}
+                        >
+                          Apply
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => loadScreenshots(todayIso(), shotEmpId)}
+                        >
+                          Today
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => loadScreenshots(yesterdayIso(), shotEmpId)}
+                        >
+                          Yesterday
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => loadScreenshots('', shotEmpId)}
+                        >
+                          All Dates
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="shot-layout">
+                      <div>
+                        {shotViewMode === 'grid' ? (
+                          <div className="shot-grid">
+                            {screenshots.map((sh) => {
+                              const thumbUrl = shotThumbs[sh.screenshot_id] || '';
+                              const timeLabel = String(sh.captured_at || '').slice(11, 19) || sh.work_date;
+                              const fileName = String(sh.rel_path || '').split('/').pop() || sh.rel_path;
+                              return (
+                                <button
+                                  key={sh.screenshot_id}
+                                  type="button"
+                                  className={`shot-thumb-card ${selectedShotId === sh.screenshot_id ? 'active' : ''}`}
+                                  onClick={() => setSelectedShotId(sh.screenshot_id)}
+                                  onDoubleClick={() => {
+                                    setSelectedShotId(sh.screenshot_id);
+                                    setLightboxOpen(true);
+                                  }}
+                                >
+                                  <div className="shot-card-media">
+                                    {thumbUrl ? (
+                                      <img src={thumbUrl} alt={fileName} className="shot-card-img" />
+                                    ) : (
+                                      <span>Loading thumbnail...</span>
+                                    )}
+                                    <span className="shot-card-source">{sh.source || 'auto'}</span>
+                                    <span className="shot-card-time">{timeLabel}</span>
+                                  </div>
+                                  <div className="shot-card-body">
+                                    <div className="shot-card-name">{sh.employee_name}</div>
+                                    <div className="shot-card-meta">
+                                      {formatDateDmy(sh.work_date)}
+                                      {sh.project ? ` • ${sh.project}` : ''}
+                                    </div>
+                                  </div>
+                                </button>
+                              );
+                            })}
+                            {screenshots.length === 0 && (
+                              <div style={{ gridColumn: '1 / -1', textAlign: 'center', padding: 48, color: 'var(--muted)' }}>
+                                No captures found for this date or employee filter.
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="table-wrap" style={{ maxHeight: 540, overflowY: 'auto' }}>
+                            <table>
+                              <thead>
+                                <tr>
+                                  <th>Employee</th>
+                                  <th>Date</th>
+                                  <th>Time</th>
+                                  <th>Source</th>
+                                  <th>File</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {screenshots.map((sh) => (
+                                  <tr
+                                    key={sh.screenshot_id}
+                                    className={selectedShotId === sh.screenshot_id ? 'selected-row' : ''}
+                                    onClick={() => setSelectedShotId(sh.screenshot_id)}
+                                  >
+                                    <td style={{ fontWeight: 700 }}>{sh.employee_name}</td>
+                                    <td>{formatDateDmy(sh.work_date)}</td>
+                                    <td>{String(sh.captured_at || '').slice(11, 19) || sh.captured_at}</td>
+                                    <td>
+                                      <span className="pill pill-blue">{sh.source || 'auto'}</span>
+                                    </td>
+                                    <td style={{ maxWidth: 180, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                      {String(sh.rel_path || '').split('/').pop() || sh.rel_path}
+                                    </td>
+                                  </tr>
+                                ))}
+                                {screenshots.length === 0 && (
+                                  <tr>
+                                    <td colSpan={5} style={{ textAlign: 'center', padding: 30, color: 'var(--muted)' }}>
+                                      No captures found.
+                                    </td>
+                                  </tr>
+                                )}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="shot-inspector">
+                        <div className="shot-inspector-head">
+                          <div>
+                            <div style={{ fontWeight: 800, fontSize: 13.5 }}>
+                              {selectedShot ? selectedShot.employee_name : 'Capture Inspector'}
+                            </div>
+                            <div style={{ fontSize: 11.5, color: 'var(--muted)' }}>
+                              {selectedShot
+                                ? `${formatDateDmy(selectedShot.work_date)} • ${formatDateTimeDmy(selectedShot.captured_at)}`
+                                : 'Select a thumbnail to inspect'}
+                            </div>
+                          </div>
+                          <div className="action-row">
+                            {screenshots.length > 1 && (
+                              <>
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-xs"
+                                  onClick={() => stepSelectedShot(-1)}
+                                >
+                                  ‹ Prev
+                                </button>
+                                <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--muted)' }}>
+                                  {selectedShotIndex >= 0 ? `${selectedShotIndex + 1} / ${screenshots.length}` : ''}
+                                </span>
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-xs"
+                                  onClick={() => stepSelectedShot(1)}
+                                >
+                                  Next ›
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="shot-preview-box">
+                          {shotPreviewUrl ? (
+                            <>
+                              <img
+                                src={shotPreviewUrl}
+                                alt="Screenshot"
+                                className="shot-preview-img"
+                                onClick={() => setLightboxOpen(true)}
+                              />
+                              <span className="shot-zoom-hint">Click image to zoom fullscreen</span>
+                            </>
+                          ) : (
+                            <div style={{ color: '#94a3b8', padding: 40, textAlign: 'center' }}>
+                              {selectedShot ? 'Loading screenshot preview...' : 'Select a capture from the gallery'}
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="shot-inspector-foot">
+                          <div className="shot-file-path" title={selectedShot?.rel_path || ''}>
+                            {selectedShot ? selectedShot.rel_path : 'No file selected'}
+                          </div>
+                          <div className="action-row">
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-xs"
+                              disabled={!shotPreviewUrl}
+                              onClick={() => setLightboxOpen(true)}
+                            >
+                              ⛶ Fullscreen
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-xs"
+                              disabled={!selectedShotId}
+                              onClick={async () => {
+                                if (!selectedShotId) return;
+                                const out = await api.saveScreenshotCopy(
+                                  selectedShotId,
+                                  selectedShot?.rel_path?.split('/').pop() || 'screenshot.png'
+                                );
+                                if (out) showToast(`Saved copy to ${out}`);
+                              }}
+                            >
+                              Save Copy
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-danger btn-xs"
+                              disabled={!selectedShotId}
+                              onClick={async () => {
+                                if (!selectedShotId) return;
+                                await api.deleteScreenshot(selectedShotId);
+                                setSelectedShotId('');
+                                await loadScreenshots(shotDate, shotEmpId);
+                                showToast('Screenshot deleted');
+                              }}
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </div>
+                      </div>
                     </div>
                   </div>
                 </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* PAGE 6: REPORTS & EXCEL */}
           {activePage === 'reports' && (

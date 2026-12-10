@@ -148,6 +148,8 @@ describe('TRIPOLY Express API end-to-end', () => {
       },
       body: JSON.stringify({
         ip: '192.168.1.51',
+        tracker_state: 'Active',
+        last_seen_at: '2026-12-02T18:00:00',
         sessions: [
           {
             session_id: 'sess-1',
@@ -261,6 +263,8 @@ describe('TRIPOLY Express API end-to-end', () => {
       headers: { Authorization: `Bearer ${adminToken}` },
     }).then((r) => r.json());
     assert.equal(bundle.employees.length, 1);
+    assert.ok(bundle.employees[0].last_seen_at);
+    assert.equal(bundle.employees[0].system_status, 'Active');
     assert.equal(bundle.sessions.length, 1);
     assert.equal(bundle.work_records.length, 2);
     const updatedRec2 = bundle.work_records.find((r) => r.record_id === 'rec-2');

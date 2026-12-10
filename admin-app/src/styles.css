@@ -1175,6 +1175,15 @@ tbody tr:last-child td {
   align-items: start;
 }
 
+.emp-workspace .shot-layout {
+  grid-template-columns: minmax(0, 1fr) minmax(290px, 350px);
+  gap: 14px;
+}
+
+.emp-workspace .shot-grid {
+  grid-template-columns: repeat(auto-fill, minmax(165px, 1fr));
+}
+
 .shot-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));

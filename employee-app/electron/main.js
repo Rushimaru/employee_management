@@ -430,7 +430,7 @@ function startActivityTracker() {
   }, 1000);
 }
 
-async function runSyncCycle({ timeoutMs = 10000 } = {}) {
+async function runSyncCycle({ timeoutMs = 10000, trackerStateOverride = null } = {}) {
   const profile = store.loadProfile();
   if (profile.approval_status !== 'approved' || !profile.device_token) return;
   if (syncInProgress) return;
@@ -442,6 +442,8 @@ async function runSyncCycle({ timeoutMs = 10000 } = {}) {
       store.upsertActivityDaily(dailyActivity, { enqueueSync: true, persist: true });
     }
 
+    const syncTrackerState = trackerStateOverride || currentTrackerState;
+    const syncTimestamp = nowIsoSeconds();
     const batch = store.getQueuedBatch();
     if (batch.sessions.length || batch.activity_daily.length || batch.work_records.length) {
       const resp = await apiJson('/api/employee/sync', {
@@ -450,6 +452,8 @@ async function runSyncCycle({ timeoutMs = 10000 } = {}) {
         timeoutMs,
         body: {
           ip: identity.primary_ip,
+          tracker_state: syncTrackerState,
+          last_seen_at: syncTimestamp,
           sessions: batch.sessions,
           activity_daily: batch.activity_daily,
           work_records: batch.work_records,
@@ -469,7 +473,14 @@ async function runSyncCycle({ timeoutMs = 10000 } = {}) {
         method: 'POST',
         token: profile.device_token,
         timeoutMs,
-        body: { ip: identity.primary_ip, sessions: [], activity_daily: [], work_records: [] },
+        body: {
+          ip: identity.primary_ip,
+          tracker_state: syncTrackerState,
+          last_seen_at: syncTimestamp,
+          sessions: [],
+          activity_daily: [],
+          work_records: [],
+        },
       });
       if (resp.policy) {
         store.setCachedPolicy(resp.policy);
@@ -580,7 +591,7 @@ async function closeSessionAndFlush(reason) {
     } else {
       store.persistNow();
     }
-    await runSyncCycle({ timeoutMs: 1500 }).catch(() => {});
+    await runSyncCycle({ timeoutMs: 1500, trackerStateOverride: 'Offline' }).catch(() => {});
     currentSession = null;
   }
 }
