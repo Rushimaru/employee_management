@@ -330,4 +330,42 @@ describe('TRIPOLY Express API end-to-end', () => {
     }).then((r) => r.json());
     assert.ok(postDelSync.deleted_record_ids.includes('rec-1'));
   });
+
+  it('admin updates employee profile and sync returns updated profile', async () => {
+    const updRes = await fetch(`${baseUrl}/api/admin/employees/${employeeId}`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({
+        name: 'Rahul K. Patel',
+        branch: 'Gurgaon',
+        role: 'Senior 3D Visualizer',
+      }),
+    });
+    assert.equal(updRes.status, 200);
+    const updated = await updRes.json();
+    assert.equal(updated.name, 'Rahul K. Patel');
+    assert.equal(updated.branch, 'Gurgaon');
+    assert.equal(updated.role, 'Senior 3D Visualizer');
+
+    const bundleRenamed = await fetch(`${baseUrl}/api/admin/export-bundle`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    }).then((r) => r.json());
+    assert.equal(bundleRenamed.work_records[0].employee_name, 'Rahul K. Patel');
+    assert.equal(bundleRenamed.sessions[0].employee_name, 'Rahul K. Patel');
+
+    const profSync = await fetch(`${baseUrl}/api/employee/sync`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${deviceToken}`,
+      },
+      body: JSON.stringify({ work_records: [] }),
+    }).then((r) => r.json());
+    assert.equal(profSync.employee_profile.name, 'Rahul K. Patel');
+    assert.equal(profSync.employee_profile.branch, 'Gurgaon');
+    assert.equal(profSync.employee_profile.role, 'Senior 3D Visualizer');
+  });
 });

@@ -367,8 +367,12 @@ export class TripolyService {
       throw new HttpError(404, 'Employee not found.');
     }
     const updates = { updated_at: nowIsoSeconds() };
-    if (updatesIn.name) {
-      updates.name = String(updatesIn.name).trim();
+    if (updatesIn.name !== undefined) {
+      const cleanName = String(updatesIn.name || '').trim();
+      if (!cleanName) {
+        throw new HttpError(400, 'Employee name is required.');
+      }
+      updates.name = cleanName;
     }
     if (updatesIn.branch !== undefined && updatesIn.branch !== null) {
       updates.branch = String(updatesIn.branch).trim() || 'Ahmedabad';
@@ -376,8 +380,21 @@ export class TripolyService {
     if (updatesIn.role !== undefined && updatesIn.role !== null) {
       updates.role = String(updatesIn.role).trim();
     }
-    if (updatesIn.pc_id) {
-      updates.pc_id = String(updatesIn.pc_id).trim().toUpperCase();
+    if (updatesIn.pc_id !== undefined) {
+      const cleanPcId = String(updatesIn.pc_id || '').trim().toUpperCase();
+      if (!cleanPcId) {
+        throw new HttpError(400, 'PC ID is required.');
+      }
+      if (cleanPcId !== emp.pc_id) {
+        const conflict = await this.db.employees.findOne(
+          { pc_id: cleanPcId, employee_id: { $ne: employeeId } },
+          { projection: { _id: 0, employee_id: 1, name: 1 } }
+        );
+        if (conflict) {
+          throw new HttpError(409, `PC ID ${cleanPcId} is already assigned to ${conflict.name || conflict.employee_id}.`);
+        }
+      }
+      updates.pc_id = cleanPcId;
     }
     if (['pending', 'approved', 'rejected', 'disabled'].includes(updatesIn.approval_status)) {
       updates.approval_status = updatesIn.approval_status;
@@ -389,6 +406,14 @@ export class TripolyService {
     }
 
     await this.db.employees.updateOne({ employee_id: employeeId }, { $set: updates });
+    if (updates.name && updates.name !== emp.name) {
+      await Promise.all([
+        this.db.sessions.updateMany({ employee_id: employeeId }, { $set: { employee_name: updates.name } }),
+        this.db.workRecords.updateMany({ employee_id: employeeId }, { $set: { employee_name: updates.name } }),
+        this.db.activityDaily.updateMany({ employee_id: employeeId }, { $set: { employee_name: updates.name } }),
+        this.db.workScreenshots.updateMany({ employee_id: employeeId }, { $set: { employee_name: updates.name } }),
+      ]);
+    }
     const updated = await this.db.employees.findOne({ employee_id: employeeId }, { projection: { _id: 0 } });
     if (!updated) {
       throw new HttpError(404, 'Employee not found.');
@@ -417,87 +442,109 @@ export class TripolyService {
     await this.db.employees.updateOne({ employee_id: empId }, { $set: empUpdates });
 
     const sessions = Array.isArray(payload.sessions) ? payload.sessions : [];
-    for (const sess of sessions) {
-      const doc = {
-        ...sess,
-        employee_id: empId,
-        employee_name: empName,
-        updated_at: nowIsoSeconds(),
-      };
-      await this.db.sessions.updateOne({ session_id: doc.session_id }, { $set: doc }, { upsert: true });
+    for (let i = 0; i < sessions.length; i += 10) {
+      await Promise.all(
+        sessions.slice(i, i + 10).map((sess) => {
+          const doc = {
+            ...sess,
+            employee_id: empId,
+            employee_name: empName,
+            updated_at: nowIsoSeconds(),
+          };
+          delete doc._id;
+          return this.db.sessions.updateOne({ session_id: doc.session_id }, { $set: doc }, { upsert: true });
+        })
+      );
     }
 
     const activityDaily = Array.isArray(payload.activity_daily) ? payload.activity_daily : [];
-    for (const act of activityDaily) {
-      const doc = {
-        employee_id: empId,
-        employee_name: empName,
-        work_date: act.work_date,
-        active_seconds: Number(act.active_seconds || 0),
-        idle_seconds: Number(act.idle_seconds || 0),
-        render_seconds: Number(act.render_seconds || 0),
-        updated_at: act.updated_at || nowIsoSeconds(),
-      };
-      await this.db.activityDaily.updateOne(
-        { employee_id: empId, work_date: doc.work_date },
-        { $set: doc },
-        { upsert: true }
+    for (let i = 0; i < activityDaily.length; i += 10) {
+      await Promise.all(
+        activityDaily.slice(i, i + 10).map((act) => {
+          const doc = {
+            employee_id: empId,
+            employee_name: empName,
+            work_date: act.work_date,
+            active_seconds: Number(act.active_seconds || 0),
+            idle_seconds: Number(act.idle_seconds || 0),
+            render_seconds: Number(act.render_seconds || 0),
+            updated_at: act.updated_at || nowIsoSeconds(),
+          };
+          return this.db.activityDaily.updateOne(
+            { employee_id: empId, work_date: doc.work_date },
+            { $set: doc },
+            { upsert: true }
+          );
+        })
       );
     }
 
     const workRecords = Array.isArray(payload.work_records) ? payload.work_records : [];
-    for (const rec of workRecords) {
-      const recordId = rec.record_id || crypto.randomUUID();
-      const existing = await this.db.workRecords.findOne({ record_id: recordId }, { projection: { _id: 0 } });
-      if (existing?.is_deleted) {
-        continue;
-      }
-      const projectsList = Array.isArray(rec.projects)
-        ? rec.projects.map((p) => String(p).trim()).filter(Boolean)
-        : [];
-      const startedAt = rec.started_at || existing?.started_at || rec.updated_at || nowIsoSeconds();
-      const completedAt =
-        rec.completed_at !== undefined
-          ? rec.completed_at
-          : rec.status === 'Completed'
-          ? existing?.completed_at || rec.updated_at || nowIsoSeconds()
-          : '';
+    if (workRecords.length > 0) {
+      const existingList = await this.db.workRecords
+        .find({ employee_id: empId }, { projection: { _id: 0 } })
+        .toArray();
+      const existingById = new Map(existingList.map((r) => [r.record_id, r]));
+      const upsertDocs = [];
 
-      let deleteStatus = '';
-      let deleteRequestedAt = existing?.delete_requested_at || '';
-      if (rec.delete_status === 'pending_delete') {
-        const reqAt = String(rec.delete_requested_at || '');
-        const rejAt = String(existing?.delete_rejected_at || '');
-        if (rejAt && (!reqAt || reqAt <= rejAt)) {
-          deleteStatus = '';
-        } else {
-          deleteStatus = 'pending_delete';
-          deleteRequestedAt = reqAt || existing?.delete_requested_at || nowIsoSeconds();
+      for (const rec of workRecords) {
+        const recordId = rec.record_id || crypto.randomUUID();
+        const existing = existingById.get(recordId);
+        if (existing?.is_deleted) {
+          continue;
         }
+        const projectsList = Array.isArray(rec.projects)
+          ? rec.projects.map((p) => String(p).trim()).filter(Boolean)
+          : [];
+        const startedAt = rec.started_at || existing?.started_at || rec.updated_at || nowIsoSeconds();
+        const completedAt =
+          rec.completed_at !== undefined
+            ? rec.completed_at
+            : rec.status === 'Completed'
+            ? existing?.completed_at || rec.updated_at || nowIsoSeconds()
+            : '';
+
+        let deleteStatus = '';
+        let deleteRequestedAt = existing?.delete_requested_at || '';
+        if (rec.delete_status === 'pending_delete') {
+          const reqAt = String(rec.delete_requested_at || '');
+          const rejAt = String(existing?.delete_rejected_at || '');
+          if (rejAt && (!reqAt || reqAt <= rejAt)) {
+            deleteStatus = '';
+          } else {
+            deleteStatus = 'pending_delete';
+            deleteRequestedAt = reqAt || existing?.delete_requested_at || nowIsoSeconds();
+          }
+        }
+
+        const doc = {
+          ...rec,
+          record_id: recordId,
+          employee_id: empId,
+          employee_name: empName,
+          projects: projectsList,
+          project: rec.project || projectsList.join(', '),
+          started_at: startedAt,
+          completed_at: completedAt,
+          lunch_time: rec.lunch_time || '1:30 PM to 2:30 PM',
+          break_hours: Number(rec.break_hours ?? 1) || 1,
+          delete_status: deleteStatus,
+          delete_requested_at: deleteRequestedAt,
+          delete_rejected_at: existing?.delete_rejected_at || '',
+          is_deleted: false,
+          updated_at: rec.updated_at || nowIsoSeconds(),
+        };
+        delete doc._id;
+        upsertDocs.push(doc);
       }
 
-      const doc = {
-        ...rec,
-        record_id: recordId,
-        employee_id: empId,
-        employee_name: empName,
-        projects: projectsList,
-        project: rec.project || projectsList.join(', '),
-        started_at: startedAt,
-        completed_at: completedAt,
-        lunch_time: rec.lunch_time || '1:30 PM to 2:30 PM',
-        break_hours: Number(rec.break_hours ?? 1) || 1,
-        delete_status: deleteStatus,
-        delete_requested_at: deleteRequestedAt,
-        delete_rejected_at: existing?.delete_rejected_at || '',
-        is_deleted: false,
-        updated_at: rec.updated_at || nowIsoSeconds(),
-      };
-      await this.db.workRecords.updateOne(
-        { record_id: recordId },
-        { $set: doc },
-        { upsert: true }
-      );
+      for (let i = 0; i < upsertDocs.length; i += 10) {
+        await Promise.all(
+          upsertDocs.slice(i, i + 10).map((doc) =>
+            this.db.workRecords.updateOne({ record_id: doc.record_id }, { $set: doc }, { upsert: true })
+          )
+        );
+      }
     }
 
     const [deletedDocs, activeWorkRecords] = await Promise.all([
@@ -521,6 +568,13 @@ export class TripolyService {
       })),
       server_now_ms: Date.now(),
       studio_timezone: getStudioTimeZone(),
+      employee_profile: {
+        employee_id: emp.employee_id,
+        name: emp.name,
+        branch: emp.branch || 'Ahmedabad',
+        role: emp.role || '',
+        approval_status: emp.approval_status,
+      },
       policy: await this.getEffectivePolicy(emp),
     };
   }

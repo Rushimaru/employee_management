@@ -51,6 +51,7 @@ let onlineState = true;
 let lastSyncAt = '';
 let lastCaptureHrNs = null;
 let lastCaptureLabel = '-';
+let captureInFlight = false;
 
 let currentSession = null;
 let dailyActivity = null;
@@ -238,7 +239,9 @@ async function apiJson(endpoint, { method = 'GET', body = null, token = '', time
       data = { detail: text };
     }
     if (!res.ok) {
-      throw new Error(data.detail || `HTTP ${res.status}`);
+      const apiErr = new Error(data.detail || `HTTP ${res.status}`);
+      apiErr.status = res.status;
+      throw apiErr;
     }
     const hdrDate = res.headers.get('date');
     const serverMs = Number(data?.server_now_ms) || (hdrDate ? Date.parse(hdrDate) : 0);
@@ -252,11 +255,42 @@ async function apiJson(endpoint, { method = 'GET', body = null, token = '', time
   }
 }
 
-async function uploadScreenshotFile(shot, token) {
-  if (!fs.existsSync(shot.local_path)) {
-    return;
+async function uploadScreenshotFile(shot, token, timeoutMs = 25000) {
+  if (!shot?.local_path || !fs.existsSync(shot.local_path)) {
+    return { skipped: true };
   }
-  const buf = fs.readFileSync(shot.local_path);
+  let buf = fs.readFileSync(shot.local_path);
+  if (!buf || buf.length === 0) {
+    return { skipped: true };
+  }
+  let uploadName = path.basename(shot.local_path);
+  let uploadMime = 'image/jpeg';
+
+  // Compress/resize oversized images (>750 KB) so reverse proxies with a 1 MB limit never fail with 413
+  if (buf.length > 750 * 1024) {
+    try {
+      const img = nativeImage.createFromBuffer(buf);
+      if (img && !img.isEmpty()) {
+        const size = img.getSize();
+        const resized = size.width > 1280 ? img.resize({ width: 1280 }) : img;
+        let jpg = resized.toJPEG(65);
+        if (jpg && jpg.length > 750 * 1024) {
+          jpg = resized.toJPEG(45);
+        }
+        if (jpg && jpg.length > 0) {
+          buf = jpg;
+          uploadName = uploadName.replace(/\.[^.]+$/, '') + '.jpg';
+        }
+      }
+    } catch {
+      // Fall back to original buffer if resize fails
+    }
+  } else if (uploadName.toLowerCase().endsWith('.png')) {
+    uploadMime = 'image/png';
+  } else if (uploadName.toLowerCase().endsWith('.webp')) {
+    uploadMime = 'image/webp';
+  }
+
   const form = new FormData();
   form.append('screenshot_id', shot.screenshot_id);
   form.append('work_date', shot.work_date);
@@ -264,14 +298,10 @@ async function uploadScreenshotFile(shot, token) {
   form.append('source', shot.source || 'auto');
   form.append('captured_at', shot.captured_at || '');
   form.append('note', shot.note || '');
-  form.append(
-    'file',
-    new Blob([buf], { type: 'image/jpeg' }),
-    path.basename(shot.local_path)
-  );
+  form.append('file', new Blob([buf], { type: uploadMime }), uploadName);
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 20000);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(`${getBaseUrl()}/api/employee/screenshots/upload`, {
       method: 'POST',
@@ -281,7 +311,10 @@ async function uploadScreenshotFile(shot, token) {
     });
     if (!res.ok) {
       const errText = await res.text();
-      throw new Error(errText || `HTTP ${res.status}`);
+      const upErr = new Error(errText || `HTTP ${res.status}`);
+      upErr.status = res.status;
+      upErr.permanent = [400, 413, 415, 422].includes(res.status);
+      throw upErr;
     }
     return res.json();
   } finally {
@@ -365,10 +398,11 @@ function ensureSessionStarted() {
     idle_seconds: 0,
     render_seconds: 0,
   };
-  store.upsertSession(currentSession, { enqueueSync: true, persist: true });
+  store.upsertSession(currentSession, { enqueueSync: false, persist: true });
 }
 
 async function captureScheduledScreenshot(policy) {
+  if (captureInFlight) return;
   const intervalSec = Number(
     policy.screenshot_interval_seconds ??
       (policy.screenshot_interval_minutes ? Number(policy.screenshot_interval_minutes) * 60 : 0)
@@ -388,19 +422,20 @@ async function captureScheduledScreenshot(policy) {
   const profile = store.loadProfile();
   if (profile.approval_status !== 'approved' || !profile.employee_id) return;
 
+  captureInFlight = true;
   try {
     const primary = screen.getPrimaryDisplay();
-    const width = Math.min(1920, Math.round(primary.size.width * (primary.scaleFactor || 1)));
-    const height = Math.min(1080, Math.round(primary.size.height * (primary.scaleFactor || 1)));
+    const width = Math.min(1600, Math.round(primary.size.width * (primary.scaleFactor || 1)));
+    const height = Math.min(900, Math.round(primary.size.height * (primary.scaleFactor || 1)));
     const sources = await desktopCapturer.getSources({
       types: ['screen'],
       thumbnailSize: { width: width || 1280, height: height || 720 },
     });
     if (!sources.length) return;
 
-    const jpegBuf = sources[0].thumbnail.toJPEG(75);
+    const jpegBuf = sources[0].thumbnail.toJPEG(68);
     const safeUser = sanitizeUsername(profile.name);
-    const stamp = nowIsoSeconds().replace(/:/g, '-').replace('T', '_');
+    const stamp = `${nowIsoSeconds().replace(/:/g, '-').replace('T', '_')}_${crypto.randomUUID().slice(0, 6)}`;
     const folder = path.join(app.getPath('userData'), 'screenshot', safeUser);
     fs.mkdirSync(folder, { recursive: true });
     const filePath = path.join(folder, `${stamp}.jpg`);
@@ -426,6 +461,8 @@ async function captureScheduledScreenshot(policy) {
     runSyncCycle().catch(() => {});
   } catch {
     // Screen capture may fail while locked
+  } finally {
+    captureInFlight = false;
   }
 }
 
@@ -435,144 +472,215 @@ function startActivityTracker() {
   lastCaptureHrNs = process.hrtime.bigint();
 
   activityTimer = setInterval(() => {
-    const profile = store.loadProfile();
-    if (profile.approval_status !== 'approved' || !currentSession) return;
+    try {
+      const profile = store.loadProfile();
+      if (profile.approval_status !== 'approved' || !currentSession) return;
 
-    const today = todayDateStr();
-    if (currentSession.work_date !== today) {
-      currentSession.logout_at = nowIsoSeconds();
-      currentSession.logout_reason = 'day_rollover';
-      store.upsertSession(currentSession, { enqueueSync: true, persist: true });
-      currentSession = null;
-      ensureSessionStarted();
+      const today = todayDateStr();
+      if (currentSession.work_date !== today) {
+        currentSession.logout_at = nowIsoSeconds();
+        currentSession.logout_reason = 'day_rollover';
+        store.upsertSession(currentSession, { enqueueSync: true, persist: true });
+        currentSession = null;
+        ensureSessionStarted();
+      }
+
+      const policy = store.getCachedPolicy();
+      sampleSystemCpuPct();
+
+      const threshold = Math.max(5, Number(policy.idle_threshold_seconds || 60));
+      const idleSec = powerMonitor.getSystemIdleTime();
+      const isIdle = idleSec >= threshold;
+      const inLunch = isNowInLunchWindow(policy);
+      const now = nowIsoSeconds();
+      currentSession.last_seen_at = now;
+
+      if (!isIdle) {
+        gpuSamples = [];
+        lastGpuPct = null;
+      }
+      if (idleSec >= Math.max(5, threshold - 8)) {
+        sampleNvidiaGpuPctAsync();
+      }
+
+      if (isIdle && isAutoRenderActive(policy)) {
+        // Employee went idle while CPU/GPU render is active -> count strictly as Render Time (not Active Time)
+        currentTrackerState = 'Rendering';
+        currentSession.render_seconds = (currentSession.render_seconds || 0) + 1;
+        dailyActivity.render_seconds = (dailyActivity.render_seconds || 0) + 1;
+      } else if (isIdle && inLunch) {
+        currentTrackerState = 'Lunch Break';
+      } else if (isIdle) {
+        currentTrackerState = 'Idle';
+        currentSession.idle_seconds += 1;
+        dailyActivity.idle_seconds += 1;
+      } else {
+        currentTrackerState = 'Active';
+        currentSession.active_seconds += 1;
+        dailyActivity.active_seconds += 1;
+      }
+      dailyActivity.updated_at = now;
+
+      tickPersistCounter += 1;
+      if (tickPersistCounter >= 5) {
+        tickPersistCounter = 0;
+        // Persist locally for crash safety without churning sync_queue while online;
+        // runSyncCycle includes live currentSession & dailyActivity directly and enqueues them if offline.
+        store.upsertSession(currentSession, { enqueueSync: false, persist: false });
+        store.upsertActivityDaily(dailyActivity, { enqueueSync: false, persist: true });
+      }
+
+      captureScheduledScreenshot(policy);
+      updateTrayTooltip();
+      broadcastState();
+    } catch {
+      // Never allow transient OS/FS errors to terminate the activity tracker timer
     }
-
-    const policy = store.getCachedPolicy();
-    sampleSystemCpuPct();
-
-    const threshold = Math.max(5, Number(policy.idle_threshold_seconds || 60));
-    const idleSec = powerMonitor.getSystemIdleTime();
-    const isIdle = idleSec >= threshold;
-    const inLunch = isNowInLunchWindow(policy);
-    const now = nowIsoSeconds();
-    currentSession.last_seen_at = now;
-
-    if (!isIdle) {
-      gpuSamples = [];
-      lastGpuPct = null;
-    }
-    if (idleSec >= Math.max(5, threshold - 8)) {
-      sampleNvidiaGpuPctAsync();
-    }
-
-    if (isIdle && isAutoRenderActive(policy)) {
-      // Employee went idle while CPU/GPU render is active -> count strictly as Render Time (not Active Time)
-      currentTrackerState = 'Rendering';
-      currentSession.render_seconds = (currentSession.render_seconds || 0) + 1;
-      dailyActivity.render_seconds = (dailyActivity.render_seconds || 0) + 1;
-    } else if (isIdle && inLunch) {
-      currentTrackerState = 'Lunch Break';
-    } else if (isIdle) {
-      currentTrackerState = 'Idle';
-      currentSession.idle_seconds += 1;
-      dailyActivity.idle_seconds += 1;
-    } else {
-      currentTrackerState = 'Active';
-      currentSession.active_seconds += 1;
-      dailyActivity.active_seconds += 1;
-    }
-    dailyActivity.updated_at = now;
-
-    tickPersistCounter += 1;
-    if (tickPersistCounter >= 5) {
-      tickPersistCounter = 0;
-      store.upsertSession(currentSession, { enqueueSync: true, persist: false });
-      store.upsertActivityDaily(dailyActivity, { enqueueSync: true, persist: true });
-    }
-
-    captureScheduledScreenshot(policy);
-    updateTrayTooltip();
-    broadcastState();
   }, 1000);
 }
 
-async function runSyncCycle({ timeoutMs = 10000, trackerStateOverride = null } = {}) {
+function applyServerProfileSync(serverProfile) {
+  if (!serverProfile || typeof serverProfile !== 'object') return;
+  const cur = store.loadProfile();
+  const nextUpdates = {};
+  if (serverProfile.name && serverProfile.name !== cur.name) {
+    nextUpdates.name = String(serverProfile.name).trim();
+  }
+  if (serverProfile.branch && serverProfile.branch !== (cur.branch || 'Ahmedabad')) {
+    nextUpdates.branch = String(serverProfile.branch).trim();
+  }
+  if (serverProfile.role !== undefined && serverProfile.role !== cur.role) {
+    nextUpdates.role = String(serverProfile.role || '').trim();
+  }
+  if (Object.keys(nextUpdates).length > 0) {
+    store.saveProfile(nextUpdates);
+    if (nextUpdates.name && currentSession) {
+      currentSession.employee_name = nextUpdates.name;
+    }
+  }
+}
+
+function markLastSyncTimeNow() {
+  const tp = getTrustedParts();
+  const h12 = tp.hourNum % 12 || 12;
+  const ap = tp.hourNum >= 12 ? 'PM' : 'AM';
+  lastSyncAt = `${String(h12).padStart(2, '0')}:${tp.minute}:${tp.second} ${ap}`;
+}
+
+async function runSyncCycle({ timeoutMs = 25000, trackerStateOverride = null } = {}) {
   const profile = store.loadProfile();
   if (profile.approval_status !== 'approved' || !profile.device_token) return;
   if (activeSyncPromise) return activeSyncPromise;
 
   activeSyncPromise = (async () => {
+    const isQuickClose = timeoutMs <= 3000;
+    const maxLoops = isQuickClose ? 1 : 12;
     try {
-      if (currentSession && dailyActivity) {
-        store.upsertSession(currentSession, { enqueueSync: true, persist: false });
-        store.upsertActivityDaily(dailyActivity, { enqueueSync: true, persist: true });
-      }
-
       const syncTrackerState = trackerStateOverride || currentTrackerState;
-      const syncTimestamp = nowIsoSeconds();
-      const batch = store.getQueuedBatch();
-      if (batch.sessions.length || batch.activity_daily.length || batch.work_records.length) {
-        const resp = await apiJson('/api/employee/sync', {
-          method: 'POST',
-          token: profile.device_token,
-          timeoutMs,
-          body: {
-            ip: identity.primary_ip,
-            tracker_state: syncTrackerState,
-            last_seen_at: syncTimestamp,
-            sessions: batch.sessions,
-            activity_daily: batch.activity_daily,
-            work_records: batch.work_records,
-          },
-        });
-        if (resp.policy) {
-          store.setCachedPolicy(resp.policy);
-        }
-        store.flushBatchSyncAck(batch.sessions, batch.activity_daily, batch.work_records, batch.ackSeqById);
-        store.reconcileServerWorkRecords({
-          employeeId: profile.employee_id,
-          deletedRecordIds: resp.deleted_record_ids || [],
-          serverStates: resp.work_record_delete_states || [],
-        });
-      } else {
-        const resp = await apiJson('/api/employee/sync', {
-          method: 'POST',
-          token: profile.device_token,
-          timeoutMs,
-          body: {
-            ip: identity.primary_ip,
-            tracker_state: syncTrackerState,
-            last_seen_at: syncTimestamp,
-            sessions: [],
-            activity_daily: [],
-            work_records: [],
-          },
-        });
-        if (resp.policy) {
-          store.setCachedPolicy(resp.policy);
-        }
-        store.reconcileServerWorkRecords({
-          employeeId: profile.employee_id,
-          deletedRecordIds: resp.deleted_record_ids || [],
-          serverStates: resp.work_record_delete_states || [],
-        });
-      }
+      let syncAborted = false;
 
-      for (const shot of batch.screenshots) {
-        await uploadScreenshotFile(shot, profile.device_token);
-        store.markScreenshotUploaded(shot.screenshot_id);
-      }
+      for (let loopIdx = 0; loopIdx < maxLoops; loopIdx += 1) {
+        const curProfile = store.loadProfile();
+        if (curProfile.approval_status !== 'approved' || !curProfile.device_token) break;
 
-      onlineState = true;
-      const tp = getTrustedParts();
-      let h12 = tp.hourNum % 12 || 12;
-      const ap = tp.hourNum >= 12 ? 'PM' : 'AM';
-      lastSyncAt = `${String(h12).padStart(2, '0')}:${tp.minute}:${tp.second} ${ap}`;
+        const syncTimestamp = nowIsoSeconds();
+        const batch = store.getQueuedBatch({
+          maxSessions: 20,
+          maxActivity: 15,
+          maxRecords: 15,
+          maxScreenshots: isQuickClose ? 0 : 5,
+        });
+
+        const liveSession = currentSession ? { ...currentSession } : null;
+        const liveActivity = dailyActivity ? { ...dailyActivity } : null;
+
+        const sendSessions = [...batch.sessions];
+        if (liveSession && !sendSessions.some((s) => s.session_id === liveSession.session_id)) {
+          sendSessions.push(liveSession);
+        }
+
+        const sendActivity = [...batch.activity_daily];
+        if (
+          liveActivity &&
+          !sendActivity.some(
+            (a) => a.work_date === liveActivity.work_date && a.employee_id === liveActivity.employee_id
+          )
+        ) {
+          sendActivity.push(liveActivity);
+        }
+
+        const hasQueuedMeta =
+          batch.sessions.length > 0 || batch.activity_daily.length > 0 || batch.work_records.length > 0;
+
+        if (loopIdx === 0 || hasQueuedMeta) {
+          const resp = await apiJson('/api/employee/sync', {
+            method: 'POST',
+            token: curProfile.device_token,
+            timeoutMs,
+            body: {
+              ip: identity.primary_ip,
+              tracker_state: syncTrackerState,
+              last_seen_at: syncTimestamp,
+              sessions: sendSessions,
+              activity_daily: sendActivity,
+              work_records: batch.work_records,
+            },
+          });
+          if (resp.policy) {
+            store.setCachedPolicy(resp.policy);
+          }
+          applyServerProfileSync(resp.employee_profile);
+          store.flushBatchSyncAck(batch.sessions, batch.activity_daily, batch.work_records, batch.ackSeqById);
+          store.reconcileServerWorkRecords({
+            employeeId: curProfile.employee_id,
+            deletedRecordIds: resp.deleted_record_ids || [],
+            serverStates: resp.work_record_delete_states || [],
+          });
+          onlineState = true;
+          markLastSyncTimeNow();
+        }
+
+        for (const shot of batch.screenshots) {
+          try {
+            await uploadScreenshotFile(shot, curProfile.device_token, isQuickClose ? 1500 : 25000);
+            store.markScreenshotUploaded(shot.screenshot_id);
+            onlineState = true;
+            markLastSyncTimeNow();
+          } catch (shotErr) {
+            const msg = String(shotErr?.message || '');
+            if (msg.includes('Invalid device token') || msg.includes('Device access is')) {
+              store.saveProfile({ approval_status: 'disabled', device_token: '' });
+              syncAborted = true;
+              break;
+            }
+            if (shotErr?.permanent) {
+              store.markScreenshotDropped(shot.screenshot_id, msg);
+              continue;
+            }
+            onlineState = false;
+            syncAborted = true;
+            break;
+          }
+        }
+
+        if (syncAborted || store.getPendingQueueCount() === 0) {
+          break;
+        }
+      }
     } catch (err) {
-      if (String(err.message || '').includes('Invalid device token') || String(err.message || '').includes('Device access is')) {
+      const msg = String(err?.message || '');
+      if (msg.includes('Invalid device token') || msg.includes('Device access is')) {
         store.saveProfile({ approval_status: 'disabled', device_token: '' });
       } else {
         onlineState = false;
+        if (currentSession && dailyActivity) {
+          try {
+            store.upsertSession(currentSession, { enqueueSync: true, persist: false });
+            store.upsertActivityDaily(dailyActivity, { enqueueSync: true, persist: true });
+          } catch {
+            // Ignore local enqueue error during offline transition
+          }
+        }
       }
     } finally {
       activeSyncPromise = null;

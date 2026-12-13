@@ -130,6 +130,17 @@ export class InMemoryCollection {
     this._docs.push(structuredClone(doc));
   }
 
+  _applyUpdate(target, update = {}) {
+    if (update.$set) {
+      Object.assign(target, structuredClone(update.$set));
+    }
+    if (update.$unset) {
+      for (const k of Object.keys(update.$unset)) {
+        delete target[k];
+      }
+    }
+  }
+
   async updateOne(query, update, options = {}) {
     let target = this._docs.find((d) => this._matches(d, query));
     if (!target) {
@@ -142,15 +153,19 @@ export class InMemoryCollection {
       }
       this._docs.push(target);
     }
-    if (update.$set) {
-      Object.assign(target, structuredClone(update.$set));
-    }
-    if (update.$unset) {
-      for (const k of Object.keys(update.$unset)) {
-        delete target[k];
+    this._applyUpdate(target, update);
+    return { matchedCount: 1, modifiedCount: 1 };
+  }
+
+  async updateMany(query = {}, update = {}) {
+    let count = 0;
+    for (const target of this._docs) {
+      if (this._matches(target, query)) {
+        this._applyUpdate(target, update);
+        count += 1;
       }
     }
-    return { matchedCount: 1, modifiedCount: 1 };
+    return { matchedCount: count, modifiedCount: count };
   }
 
   async deleteOne(query) {

@@ -760,15 +760,18 @@ export default function App() {
     const ov = emp.policy_override || {};
     const shotSec =
       ov.screenshot_interval_seconds ??
-      (ov.screenshot_interval_minutes !== undefined ? Number(ov.screenshot_interval_minutes) * 60 : 600);
+      (ov.screenshot_interval_minutes !== undefined
+        ? Number(ov.screenshot_interval_minutes) * 60
+        : policy.screenshot_interval_seconds ?? 600);
     setEditEmpModal({
       employee_id: emp.employee_id,
       name: emp.name || '',
       branch: emp.branch || 'Ahmedabad',
       role: emp.role || DESIGNATIONS[0],
       pc_id: emp.pc_id || '',
+      approval_status: emp.approval_status || 'approved',
       useOverride: Boolean(emp.policy_override),
-      idle_threshold_seconds: String(ov.idle_threshold_seconds ?? 60),
+      idle_threshold_seconds: String(ov.idle_threshold_seconds ?? policy.idle_threshold_seconds ?? 60),
       screenshot_interval_seconds: String(shotSec),
     });
   };
@@ -1129,6 +1132,13 @@ export default function App() {
                         </td>
                         <td>
                           <div className="action-row">
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-xs"
+                              onClick={() => openEditEmployeeModal(e)}
+                            >
+                              Edit
+                            </button>
                             {e.approval_status !== 'approved' && (
                               <button
                                 type="button"
@@ -1494,6 +1504,13 @@ export default function App() {
                     >
                       Screenshots ({selectedEmpStats.shotCount})
                     </button>
+                    <button
+                      type="button"
+                      className={`emp-subtab ${empDetailTab === 'profiles' ? 'active' : ''}`}
+                      onClick={() => setEmpDetailTab('profiles')}
+                    >
+                      Employee Profiles ({selectedEmployee ? 1 : empPageEmployees.length})
+                    </button>
                   </div>
 
                   {empDetailTab === 'work' && (
@@ -1815,6 +1832,92 @@ export default function App() {
                       </div>
                     </>
                   )}
+
+                  {empDetailTab === 'profiles' && (() => {
+                    const profileRows = selectedEmployee ? [selectedEmployee] : empPageEmployees;
+                    return (
+                      <>
+                        <div className="toolbar" style={{ marginBottom: 12 }}>
+                          <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+                            Click <b>Edit Profile</b> or double-click any row to update name, branch, designation, PC ID, status, or custom policy.
+                          </div>
+                        </div>
+                        <div className="table-wrap">
+                          <table>
+                            <thead>
+                              <tr>
+                                <th>Employee</th>
+                                <th>Branch</th>
+                                <th>Designation</th>
+                                <th>PC ID</th>
+                                <th>Policy</th>
+                                <th>Approval</th>
+                                <th>System Status</th>
+                                <th>Last Seen</th>
+                                <th>Action</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {profileRows.map((emp) => (
+                                <tr
+                                  key={emp.employee_id}
+                                  onDoubleClick={() => openEditEmployeeModal(emp)}
+                                  style={{ cursor: 'pointer' }}
+                                >
+                                  <td style={{ fontWeight: 700 }}>{emp.name}</td>
+                                  <td>
+                                    <span className="pill pill-muted">{emp.branch || 'Ahmedabad'}</span>
+                                  </td>
+                                  <td>{emp.role || '-'}</td>
+                                  <td>
+                                    <code>{emp.pc_id}</code>
+                                  </td>
+                                  <td>
+                                    <span className={`pill ${emp.policy_override ? 'pill-blue' : 'pill-muted'}`}>
+                                      {emp.policy_override
+                                        ? `Custom (${emp.policy_override.idle_threshold_seconds || 60}s / ${
+                                            emp.policy_override.screenshot_interval_seconds ?? 600
+                                          }s)`
+                                        : 'Global Policy'}
+                                    </span>
+                                  </td>
+                                  <td>
+                                    <span className={`pill ${getApprovalPill(emp.approval_status)}`}>
+                                      {String(emp.approval_status || '').toUpperCase()}
+                                    </span>
+                                  </td>
+                                  <td>
+                                    <span className={`pill ${getSystemStatusPill(emp.system_status)}`}>
+                                      {emp.system_status || 'Offline'}
+                                    </span>
+                                  </td>
+                                  <td style={{ whiteSpace: 'nowrap' }}>
+                                    {emp.last_seen_at ? formatDateTimeDmy(emp.last_seen_at) : '-'}
+                                  </td>
+                                  <td>
+                                    <button
+                                      type="button"
+                                      className="btn btn-primary btn-xs"
+                                      onClick={() => openEditEmployeeModal(emp)}
+                                    >
+                                      Edit Profile
+                                    </button>
+                                  </td>
+                                </tr>
+                              ))}
+                              {profileRows.length === 0 && (
+                                <tr>
+                                  <td colSpan={9} style={{ textAlign: 'center', padding: 28, color: 'var(--muted)' }}>
+                                    No employees match this branch filter.
+                                  </td>
+                                </tr>
+                              )}
+                            </tbody>
+                          </table>
+                        </div>
+                      </>
+                    );
+                  })()}
                 </div>
               )}
             </div>
@@ -2798,14 +2901,14 @@ export default function App() {
         <div className="modal-backdrop">
           <div className="modal-card">
             <div className="modal-head">
-              <h3 className="card-title">Edit Employee — {editEmpModal.name}</h3>
+              <h3 className="card-title">Edit Employee Profile — {editEmpModal.name}</h3>
               <button type="button" className="btn btn-ghost btn-xs" onClick={() => setEditEmpModal(null)}>
                 ✕
               </button>
             </div>
             <div className="form-grid" style={{ marginBottom: 14 }}>
               <div className="field">
-                <label>Name</label>
+                <label>Full Name</label>
                 <input
                   value={editEmpModal.name}
                   onChange={(e) => setEditEmpModal((m) => ({ ...m, name: e.target.value }))}
@@ -2817,6 +2920,9 @@ export default function App() {
                   value={editEmpModal.branch}
                   onChange={(e) => setEditEmpModal((m) => ({ ...m, branch: e.target.value }))}
                 >
+                  {!BRANCHES.includes(editEmpModal.branch) && editEmpModal.branch && (
+                    <option value={editEmpModal.branch}>{editEmpModal.branch}</option>
+                  )}
                   {BRANCHES.map((b) => (
                     <option key={b} value={b}>
                       {b}
@@ -2830,8 +2936,13 @@ export default function App() {
                   value={editEmpModal.role}
                   onChange={(e) => setEditEmpModal((m) => ({ ...m, role: e.target.value }))}
                 >
+                  {!DESIGNATIONS.includes(editEmpModal.role) && editEmpModal.role && (
+                    <option value={editEmpModal.role}>{editEmpModal.role}</option>
+                  )}
                   {DESIGNATIONS.map((d) => (
-                    <option key={d}>{d}</option>
+                    <option key={d} value={d}>
+                      {d}
+                    </option>
                   ))}
                 </select>
               </div>
@@ -2841,6 +2952,18 @@ export default function App() {
                   value={editEmpModal.pc_id}
                   onChange={(e) => setEditEmpModal((m) => ({ ...m, pc_id: e.target.value.toUpperCase() }))}
                 />
+              </div>
+              <div className="field full">
+                <label>Workstation Approval Status</label>
+                <select
+                  value={editEmpModal.approval_status}
+                  onChange={(e) => setEditEmpModal((m) => ({ ...m, approval_status: e.target.value }))}
+                >
+                  <option value="approved">Approved</option>
+                  <option value="pending">Pending</option>
+                  <option value="rejected">Rejected</option>
+                  <option value="disabled">Disabled</option>
+                </select>
               </div>
             </div>
 
@@ -2890,11 +3013,20 @@ export default function App() {
                 className="btn btn-primary"
                 onClick={async () => {
                   try {
+                    const cleanName = String(editEmpModal.name || '').trim();
+                    const cleanPcId = String(editEmpModal.pc_id || '').trim().toUpperCase();
+                    if (!cleanName) {
+                      return showToast('Employee name is required.', true);
+                    }
+                    if (!cleanPcId) {
+                      return showToast('PC ID is required.', true);
+                    }
                     const payload = {
-                      name: editEmpModal.name,
+                      name: cleanName,
                       branch: editEmpModal.branch,
                       role: editEmpModal.role,
-                      pc_id: editEmpModal.pc_id,
+                      pc_id: cleanPcId,
+                      approval_status: editEmpModal.approval_status,
                     };
                     if (editEmpModal.useOverride) {
                       const ovIdleRaw = Number.parseInt(editEmpModal.idle_threshold_seconds, 10);
@@ -2904,8 +3036,12 @@ export default function App() {
                         idle_threshold_seconds: Number.isNaN(ovIdleRaw) ? 60 : Math.max(5, ovIdleRaw),
                         screenshot_interval_seconds: ovShot,
                         screenshot_interval_minutes: ovShot === 0 ? 0 : Math.max(1, Math.round(ovShot / 60)),
-                        pause_screenshots_when_idle: true,
-                        shift_cutoff_time: '19:00',
+                        pause_screenshots_when_idle: Boolean(policy.pause_screenshots_when_idle),
+                        shift_start_time: String(policy.shift_start_time || '09:30').trim(),
+                        shift_cutoff_time: String(policy.shift_cutoff_time || '19:00').trim(),
+                        lunch_start_time: String(policy.lunch_start_time || '13:30').trim(),
+                        lunch_end_time: String(policy.lunch_end_time || '14:30').trim(),
+                        render_cpu_threshold: Number(policy.render_cpu_threshold || 60),
                       };
                     } else {
                       payload.clear_policy_override = true;
@@ -2913,13 +3049,13 @@ export default function App() {
                     await api.updateEmployee(editEmpModal.employee_id, payload);
                     setEditEmpModal(null);
                     await refreshAll();
-                    showToast('Employee updated');
+                    showToast('Employee profile updated');
                   } catch (err) {
                     showToast(err.message, true);
                   }
                 }}
               >
-                Save Employee
+                Save Profile
               </button>
             </div>
           </div>

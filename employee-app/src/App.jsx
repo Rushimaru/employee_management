@@ -660,7 +660,9 @@ export default function App() {
                 setSnap(next);
                 showToast(
                   next?.online
-                    ? 'Synced successfully'
+                    ? next?.pending_queue > 0
+                      ? `Synced (${next.pending_queue} item(s) still retrying)`
+                      : 'Synced successfully'
                     : `Offline — ${next?.pending_queue || 0} item(s) waiting in Queue`
                 );
               }}
