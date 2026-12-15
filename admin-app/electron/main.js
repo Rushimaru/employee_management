@@ -38,11 +38,32 @@ function loadSettings() {
 function saveSettings(patch) {
   const merged = { ...loadSettings(), ...patch };
   const p = getSettingsPath();
+  const json = JSON.stringify(merged, null, 2);
   fs.mkdirSync(path.dirname(p), { recursive: true });
   const tmp = `${p}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(merged, null, 2), 'utf8');
-  fs.renameSync(tmp, p);
+  fs.writeFileSync(tmp, json, 'utf8');
+  try {
+    fs.renameSync(tmp, p);
+  } catch (err) {
+    if (err && (err.code === 'EPERM' || err.code === 'EBUSY' || err.code === 'EACCES')) {
+      fs.writeFileSync(p, json, 'utf8');
+      try {
+        if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+      } catch {
+        // Ignore cleanup failure
+      }
+    } else {
+      throw err;
+    }
+  }
   return merged;
+}
+
+function handleAdminUnauthorized(message = 'Session expired or signed in on another device.') {
+  saveSettings({ admin_token: '' });
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('admin:session-expired', { message });
+  }
 }
 
 async function apiJson(endpoint, { method = 'GET', body = null, serverUrl = null, useAuth = true } = {}) {
@@ -73,7 +94,11 @@ async function apiJson(endpoint, { method = 'GET', body = null, serverUrl = null
       data = { detail: text };
     }
     if (!res.ok) {
-      const err = new Error(data.detail || `HTTP ${res.status}`);
+      const detail = data.detail || `HTTP ${res.status}`;
+      if (useAuth && res.status === 401) {
+        handleAdminUnauthorized(detail);
+      }
+      const err = new Error(detail);
       err.status = res.status;
       throw err;
     }
@@ -94,6 +119,9 @@ async function fetchImageBuffer(screenshotId, timeoutMs = 25000) {
       signal: controller.signal,
     });
     if (!res.ok) {
+      if (res.status === 401) {
+        handleAdminUnauthorized('Session expired or signed in on another device.');
+      }
       throw new Error(`HTTP ${res.status}`);
     }
     const contentType = res.headers.get('content-type') || 'image/jpeg';

@@ -6,13 +6,14 @@ import { asyncHandler, extractBearer } from './employee.js';
 export function createAdminRouter(service) {
   const router = Router();
 
-  const requireAdmin = (req, _res, next) => {
+  const requireAdmin = asyncHandler(async (req, _res, next) => {
     const token = extractBearer(req.headers.authorization);
-    if (!service.verifyAdminBearer(token)) {
-      throw new HttpError(401, 'Invalid or expired Admin token.');
+    const valid = await service.verifyAdminBearer(token);
+    if (!valid) {
+      throw new HttpError(401, 'Session expired or signed in on another device.');
     }
     next();
-  };
+  });
 
   router.post(
     '/setup',

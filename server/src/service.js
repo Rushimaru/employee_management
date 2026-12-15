@@ -70,12 +70,14 @@ export class TripolyService {
     if (await this.isAdminConfigured()) {
       throw new HttpError(409, 'Admin password is already configured.');
     }
+    const activeSessionId = crypto.randomUUID();
     await this.db.adminAuth.insertOne({
       _id: 'admin',
       password: hashPassword(pw),
+      active_session_id: activeSessionId,
       updated_at: nowIsoSeconds(),
     });
-    return signAdminJwt({ sub: 'admin' }, this.secretKey, this.adminTokenTtlSeconds);
+    return signAdminJwt({ sub: 'admin', sid: activeSessionId }, this.secretKey, this.adminTokenTtlSeconds);
   }
 
   async loginAdmin(password) {
@@ -86,7 +88,12 @@ export class TripolyService {
     if (!verifyPassword(String(password || ''), rec.password)) {
       throw new HttpError(401, 'Invalid Admin password.');
     }
-    return signAdminJwt({ sub: 'admin' }, this.secretKey, this.adminTokenTtlSeconds);
+    const activeSessionId = crypto.randomUUID();
+    await this.db.adminAuth.updateOne(
+      { _id: 'admin' },
+      { $set: { active_session_id: activeSessionId, updated_at: nowIsoSeconds() } }
+    );
+    return signAdminJwt({ sub: 'admin', sid: activeSessionId }, this.secretKey, this.adminTokenTtlSeconds);
   }
 
   async changeAdminPassword(newPassword) {
@@ -101,8 +108,17 @@ export class TripolyService {
     );
   }
 
-  verifyAdminBearer(token) {
-    return verifyAdminJwt(token, this.secretKey) !== null;
+  async verifyAdminBearer(token) {
+    const payload = verifyAdminJwt(token, this.secretKey);
+    if (!payload) return false;
+    const rec = await this.db.adminAuth.findOne(
+      { _id: 'admin' },
+      { projection: { _id: 0, active_session_id: 1 } }
+    );
+    if (rec?.active_session_id && payload.sid !== rec.active_session_id) {
+      return false;
+    }
+    return true;
   }
 
   // ---- Policy ----

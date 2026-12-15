@@ -32,6 +32,11 @@ contextBridge.exposeInMainWorld('tripolyAdmin', {
     ipcRenderer.on('admin:download-progress', handler);
     return () => ipcRenderer.removeListener('admin:download-progress', handler);
   },
+  onSessionExpired: (cb) => {
+    const handler = (_e, data) => cb(data || {});
+    ipcRenderer.on('admin:session-expired', handler);
+    return () => ipcRenderer.removeListener('admin:session-expired', handler);
+  },
   chooseExcelDir: () => ipcRenderer.invoke('admin:choose-excel-dir'),
   openExcelDir: () => ipcRenderer.invoke('admin:open-excel-dir'),
   generateAllExcel: () => ipcRenderer.invoke('admin:generate-excel'),

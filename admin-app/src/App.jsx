@@ -413,10 +413,56 @@ export default function App() {
   const [pwModalOpen, setPwModalOpen] = useState(false);
   const [newAdminPw, setNewAdminPw] = useState('');
 
-  const showToast = useCallback((msg, isError = false) => {
-    setToast({ text: String(msg || ''), isError });
-    setTimeout(() => setToast({ text: '', isError: false }), 3400);
+  const lastFocusSyncRef = useRef(0);
+
+  const isAdminAuthErrorMsg = useCallback((msg) => {
+    const s = String(msg || '');
+    return (
+      s.includes('Invalid or expired Admin token') ||
+      s.includes('Session expired') ||
+      s.includes('signed in on another device') ||
+      s.includes('Missing bearer token') ||
+      s.includes('HTTP 401')
+    );
   }, []);
+
+  const redirectToLoginForSession = useCallback((reasonMsg = '') => {
+    setLoggedIn(false);
+    setHasLoadedOnce(false);
+    setManualRefreshing(false);
+    setIsRefreshing(false);
+    setEditEmpModal(null);
+    setWorkModal(null);
+    setDeleteConfirmModal(null);
+    setArchiveModal(null);
+    setLightboxOpen(false);
+    setPwModalOpen(false);
+    setToast({ text: '', isError: false });
+    setAuthError(
+      reasonMsg || 'Logged out: Admin signed in on another device or session expired. Please sign in again.'
+    );
+  }, []);
+
+  const showToast = useCallback(
+    (msg, isError = false) => {
+      if (isError && isAdminAuthErrorMsg(msg)) {
+        redirectToLoginForSession('Logged out: Admin signed in on another device or session expired.');
+        return;
+      }
+      setToast({ text: String(msg || ''), isError });
+      setTimeout(() => setToast({ text: '', isError: false }), 3400);
+    },
+    [isAdminAuthErrorMsg, redirectToLoginForSession]
+  );
+
+  useEffect(() => {
+    if (typeof api.onSessionExpired !== 'function') return undefined;
+    return api.onSessionExpired((payload) => {
+      redirectToLoginForSession(
+        payload?.message || 'Logged out: Admin signed in on another device or session expired.'
+      );
+    });
+  }, [redirectToLoginForSession]);
 
   const refreshAll = useCallback(async (showLoader = false) => {
     setIsRefreshing(true);
@@ -449,12 +495,16 @@ export default function App() {
       }
       setHasLoadedOnce(true);
     } catch (err) {
-      showToast(err.message || 'Refresh failed', true);
+      if (err?.status === 401 || isAdminAuthErrorMsg(err?.message)) {
+        redirectToLoginForSession('Logged out: Admin signed in on another device or session expired.');
+      } else {
+        showToast(err.message || 'Refresh failed', true);
+      }
     } finally {
       setIsRefreshing(false);
       setManualRefreshing(false);
     }
-  }, [showToast]);
+  }, [showToast, isAdminAuthErrorMsg, redirectToLoginForSession]);
 
   useEffect(() => {
     (async () => {
@@ -489,7 +539,17 @@ export default function App() {
     const id = setInterval(() => {
       refreshAll(false);
     }, 30000);
-    return () => clearInterval(id);
+    const onFocus = () => {
+      const now = Date.now();
+      if (now - lastFocusSyncRef.current < 5000) return;
+      lastFocusSyncRef.current = now;
+      refreshAll(false);
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      clearInterval(id);
+      window.removeEventListener('focus', onFocus);
+    };
   }, [loggedIn, refreshAll]);
 
   useEffect(() => {

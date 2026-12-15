@@ -62,6 +62,17 @@ describe('TRIPOLY Express API end-to-end', () => {
     assert.equal(loginRes.status, 200);
     adminToken = (await loginRes.json()).token;
 
+    // Previous session token must be invalidated when another device logs in
+    const staleRes = await fetch(`${baseUrl}/api/admin/requests`, {
+      headers: { Authorization: `Bearer ${setupData.token}` },
+    });
+    assert.equal(staleRes.status, 401);
+
+    const activeRes = await fetch(`${baseUrl}/api/admin/requests`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(activeRes.status, 200);
+
     const h2 = await fetch(`${baseUrl}/health`).then((r) => r.json());
     assert.equal(h2.admin_configured, true);
   });
