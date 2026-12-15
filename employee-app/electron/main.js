@@ -401,6 +401,45 @@ function ensureSessionStarted() {
   store.upsertSession(currentSession, { enqueueSync: false, persist: true });
 }
 
+async function encodeCompactScreenshot(nativeImg) {
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isLoading()) {
+    try {
+      const pngBuf = nativeImg.toPNG();
+      const b64 = pngBuf.toString('base64');
+      const webpB64 = await Promise.race([
+        mainWindow.webContents.executeJavaScript(`
+          (async () => {
+            const raw = atob('${b64}');
+            const bytes = new Uint8Array(raw.length);
+            for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+            const bmp = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+            const canvas = new OffscreenCanvas(bmp.width, bmp.height);
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(bmp, 0, 0);
+            bmp.close();
+            const out = await canvas.convertToBlob({ type: 'image/webp', quality: 0.66 });
+            const arr = new Uint8Array(await out.arrayBuffer());
+            let bin = '';
+            const chunk = 0x8000;
+            for (let i = 0; i < arr.length; i += chunk) {
+              bin += String.fromCharCode.apply(null, arr.subarray(i, i + chunk));
+            }
+            return btoa(bin);
+          })()
+        `),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('webp_timeout')), 3000)),
+      ]);
+      const outBuf = Buffer.from(webpB64, 'base64');
+      if (outBuf && outBuf.length > 0) {
+        return { buffer: outBuf, ext: '.webp' };
+      }
+    } catch {
+      // Fall back cleanly to JPEG below
+    }
+  }
+  return { buffer: nativeImg.toJPEG(58), ext: '.jpg' };
+}
+
 async function captureScheduledScreenshot(policy) {
   if (captureInFlight) return;
   const intervalSec = Number(
@@ -425,21 +464,21 @@ async function captureScheduledScreenshot(policy) {
   captureInFlight = true;
   try {
     const primary = screen.getPrimaryDisplay();
-    const width = Math.min(1600, Math.round(primary.size.width * (primary.scaleFactor || 1)));
-    const height = Math.min(900, Math.round(primary.size.height * (primary.scaleFactor || 1)));
+    const width = Math.min(1440, Math.round(primary.size.width * (primary.scaleFactor || 1)));
+    const height = Math.min(810, Math.round(primary.size.height * (primary.scaleFactor || 1)));
     const sources = await desktopCapturer.getSources({
       types: ['screen'],
       thumbnailSize: { width: width || 1280, height: height || 720 },
     });
     if (!sources.length) return;
 
-    const jpegBuf = sources[0].thumbnail.toJPEG(68);
+    const { buffer: imgBuf, ext } = await encodeCompactScreenshot(sources[0].thumbnail);
     const safeUser = sanitizeUsername(profile.name);
     const stamp = `${nowIsoSeconds().replace(/:/g, '-').replace('T', '_')}_${crypto.randomUUID().slice(0, 6)}`;
     const folder = path.join(app.getPath('userData'), 'screenshot', safeUser);
     fs.mkdirSync(folder, { recursive: true });
-    const filePath = path.join(folder, `${stamp}.jpg`);
-    fs.writeFileSync(filePath, jpegBuf);
+    const filePath = path.join(folder, `${stamp}${ext}`);
+    fs.writeFileSync(filePath, imgBuf);
 
     const shot = {
       screenshot_id: crypto.randomUUID(),
@@ -449,7 +488,7 @@ async function captureScheduledScreenshot(policy) {
       project: activeProject,
       source: 'auto',
       local_path: filePath,
-      rel_path: `screenshot/${safeUser}/${stamp}.jpg`,
+      rel_path: `screenshot/${safeUser}/${stamp}${ext}`,
       captured_at: nowIsoSeconds(),
       note: 'Scheduled capture',
       uploaded: 0,

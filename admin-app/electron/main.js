@@ -294,18 +294,20 @@ function registerIpcHandlers() {
     }
     const { buf, contentType } = await fetchImageBuffer(screenshotId, 15000);
     let dataUrl = '';
-    try {
-      const img = nativeImage.createFromBuffer(buf);
-      if (img && !img.isEmpty()) {
-        const sz = img.getSize();
-        const resized = sz.width > 360 ? img.resize({ width: 360 }) : img;
-        const jpg = resized.toJPEG(62);
-        if (jpg && jpg.length > 0) {
-          dataUrl = `data:image/jpeg;base64,${jpg.toString('base64')}`;
+    if (!String(contentType || '').toLowerCase().includes('webp')) {
+      try {
+        const img = nativeImage.createFromBuffer(buf);
+        if (img && !img.isEmpty()) {
+          const sz = img.getSize();
+          const resized = sz.width > 360 ? img.resize({ width: 360 }) : img;
+          const jpg = resized.toJPEG(62);
+          if (jpg && jpg.length > 0) {
+            dataUrl = `data:image/jpeg;base64,${jpg.toString('base64')}`;
+          }
         }
+      } catch {
+        // Fall back to original buffer if resize fails
       }
-    } catch {
-      // Fall back to original buffer if resize fails
     }
     if (!dataUrl) {
       dataUrl = `data:${contentType};base64,${buf.toString('base64')}`;
@@ -321,8 +323,8 @@ function registerIpcHandlers() {
   ipcMain.handle('admin:save-screenshot-copy', async (_e, { screenshotId, suggestedName }) => {
     const { buf } = await fetchImageBuffer(screenshotId);
     const res = await dialog.showSaveDialog(mainWindow, {
-      defaultPath: suggestedName || `${screenshotId}.jpg`,
-      filters: [{ name: 'Image', extensions: ['jpg', 'png'] }],
+      defaultPath: suggestedName || `${screenshotId}.webp`,
+      filters: [{ name: 'Image', extensions: ['webp', 'jpg', 'png'] }],
     });
     if (res.canceled || !res.filePath) return '';
     fs.writeFileSync(res.filePath, buf);
