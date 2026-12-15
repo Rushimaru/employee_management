@@ -613,6 +613,7 @@ export class TripolyService {
       project: project || '',
       source: source || 'auto',
       rel_path: relPath,
+      file_size: Number(file_buffer?.length || 0),
       captured_at: captured_at || nowIsoSeconds(),
       note: note || '',
     };
@@ -755,15 +756,9 @@ export class TripolyService {
       .toArray();
   }
 
-  async getScreenshotPath(screenshotId) {
-    const doc = await this.db.workScreenshots.findOne(
-      { screenshot_id: screenshotId },
-      { projection: { _id: 0 } }
-    );
-    if (!doc || !doc.rel_path) {
-      return null;
-    }
-    const resolved = path.resolve(this.storageRoot, doc.rel_path);
+  _resolveSafeStoragePath(relPath) {
+    if (!relPath) return null;
+    const resolved = path.resolve(this.storageRoot, relPath);
     const rootWithSep = this.storageRoot.endsWith(path.sep)
       ? this.storageRoot
       : `${this.storageRoot}${path.sep}`;
@@ -771,6 +766,66 @@ export class TripolyService {
       return null;
     }
     return resolved;
+  }
+
+  _getFileSizeBytes(doc) {
+    const recorded = Number(doc?.file_size || 0);
+    if (recorded > 0) return recorded;
+    const abs = this._resolveSafeStoragePath(doc?.rel_path);
+    if (abs && fs.existsSync(abs)) {
+      try {
+        return fs.statSync(abs).size || 0;
+      } catch {
+        return 0;
+      }
+    }
+    return 0;
+  }
+
+  async getScreenshotPath(screenshotId) {
+    const doc = await this.db.workScreenshots.findOne(
+      { screenshot_id: screenshotId },
+      { projection: { _id: 0 } }
+    );
+    return doc?.rel_path ? this._resolveSafeStoragePath(doc.rel_path) : null;
+  }
+
+  async getScreenshotStorageStats() {
+    const docs = await this.db.workScreenshots
+      .find(
+        {},
+        {
+          projection: {
+            _id: 0,
+            screenshot_id: 1,
+            work_date: 1,
+            file_size: 1,
+            rel_path: 1,
+          },
+        }
+      )
+      .toArray();
+
+    let totalBytes = 0;
+    const monthMap = new Map();
+
+    for (const d of docs) {
+      const sz = this._getFileSizeBytes(d);
+      totalBytes += sz;
+      const mKey = String(d.work_date || '').slice(0, 7) || 'unknown';
+      const prev = monthMap.get(mKey) || { month: mKey, count: 0, bytes: 0 };
+      prev.count += 1;
+      prev.bytes += sz;
+      monthMap.set(mKey, prev);
+    }
+
+    const byMonth = Array.from(monthMap.values()).sort((a, b) => b.month.localeCompare(a.month));
+    return {
+      storage_mode: 'vps',
+      total_count: docs.length,
+      total_bytes: totalBytes,
+      by_month: byMonth,
+    };
   }
 
   async deleteScreenshot(screenshotId) {
@@ -781,7 +836,7 @@ export class TripolyService {
     if (!doc) {
       return false;
     }
-    const filePath = await this.getScreenshotPath(screenshotId);
+    const filePath = this._resolveSafeStoragePath(doc.rel_path);
     if (filePath && fs.existsSync(filePath)) {
       try {
         fs.unlinkSync(filePath);
@@ -791,6 +846,72 @@ export class TripolyService {
     }
     const res = await this.db.workScreenshots.deleteOne({ screenshot_id: screenshotId });
     return (res.deletedCount || 0) > 0;
+  }
+
+  async bulkDeleteScreenshots({
+    screenshotIds = null,
+    month = null,
+    workDate = null,
+    employeeId = null,
+    branch = null,
+    deleteAll = false,
+  } = {}) {
+    const hasIds = Array.isArray(screenshotIds) && screenshotIds.length > 0;
+    if (!hasIds && !month && !workDate && !employeeId && !branch && !deleteAll) {
+      throw new HttpError(400, 'Specify a filter (month, date, employee, branch, or screenshot IDs) to delete.');
+    }
+
+    const q = {};
+    if (hasIds) {
+      q.screenshot_id = { $in: screenshotIds.map((id) => String(id)) };
+    }
+    if (workDate) {
+      q.work_date = String(workDate).trim();
+    } else if (month) {
+      const mStr = String(month).trim();
+      if (!/^\d{4}-\d{2}$/.test(mStr)) {
+        throw new HttpError(400, 'Month must be YYYY-MM.');
+      }
+      q.work_date = { $regex: `^${mStr}-` };
+    }
+    if (employeeId) {
+      q.employee_id = String(employeeId).trim();
+    } else if (branch && branch !== 'all') {
+      const emps = await this.listEmployees();
+      const matchingIds = emps
+        .filter((e) => (e.branch || 'Ahmedabad') === branch)
+        .map((e) => e.employee_id);
+      if (matchingIds.length === 0) {
+        return { ok: true, deleted_count: 0, freed_bytes: 0 };
+      }
+      q.employee_id = { $in: matchingIds };
+    }
+
+    const docs = await this.db.workScreenshots.find(q, { projection: { _id: 0 } }).toArray();
+    if (docs.length === 0) {
+      return { ok: true, deleted_count: 0, freed_bytes: 0 };
+    }
+
+    let freedBytes = 0;
+    for (const d of docs) {
+      freedBytes += this._getFileSizeBytes(d);
+      const abs = this._resolveSafeStoragePath(d.rel_path);
+      if (abs && fs.existsSync(abs)) {
+        try {
+          fs.unlinkSync(abs);
+        } catch {
+          // Ignore individual file unlink failure
+        }
+      }
+    }
+
+    const idsToDelete = docs.map((d) => d.screenshot_id);
+    const res = await this.db.workScreenshots.deleteMany({ screenshot_id: { $in: idsToDelete } });
+    return {
+      ok: true,
+      deleted_count: res.deletedCount || docs.length,
+      freed_bytes: freedBytes,
+    };
   }
 
   async getExportBundle(employeeId = null) {

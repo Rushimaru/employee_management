@@ -368,4 +368,50 @@ describe('TRIPOLY Express API end-to-end', () => {
     assert.equal(profSync.employee_profile.branch, 'Gurgaon');
     assert.equal(profSync.employee_profile.role, 'Senior 3D Visualizer');
   });
+
+  it('tracks VPS screenshot storage stats and deletes old month files from disk + DB', async () => {
+    const upShot = async (id, workDate, bytesText) => {
+      const form = new FormData();
+      form.append('screenshot_id', id);
+      form.append('work_date', workDate);
+      form.append('captured_at', `${workDate}T11:00:00`);
+      form.append('file', new Blob([Buffer.from(bytesText)], { type: 'image/jpeg' }), `${id}.jpg`);
+      const r = await fetch(`${baseUrl}/api/employee/screenshots/upload`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${deviceToken}` },
+        body: form,
+      });
+      assert.equal(r.status, 200);
+      return r.json();
+    };
+
+    const nov1 = await upShot('shot-nov-1', '2026-11-18', 'NOV-DATA-BYTES');
+    const jan1 = await upShot('shot-jan-1', '2027-01-05', 'JAN-DATA-BYTES');
+
+    assert.ok(fs.existsSync(path.join(tmpDir, nov1.rel_path)));
+    assert.ok(fs.existsSync(path.join(tmpDir, jan1.rel_path)));
+
+    const statsBefore = await fetch(`${baseUrl}/api/admin/screenshots/storage-stats`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    }).then((r) => r.json());
+    assert.equal(statsBefore.storage_mode, 'vps');
+    assert.equal(statsBefore.total_count, 3);
+    assert.ok(statsBefore.total_bytes > 0);
+    assert.ok(statsBefore.by_month.some((m) => m.month === '2026-11' && m.count === 1));
+
+    const bulkDel = await fetch(`${baseUrl}/api/admin/screenshots/bulk-delete`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({ month: '2026-11' }),
+    }).then((r) => r.json());
+
+    assert.equal(bulkDel.ok, true);
+    assert.equal(bulkDel.deleted_count, 1);
+    assert.equal(bulkDel.freed_bytes, Buffer.from('NOV-DATA-BYTES').length);
+    assert.equal(fs.existsSync(path.join(tmpDir, nov1.rel_path)), false);
+    assert.equal(fs.existsSync(path.join(tmpDir, jan1.rel_path)), true);
+  });
 });

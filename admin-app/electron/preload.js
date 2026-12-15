@@ -19,9 +19,19 @@ contextBridge.exposeInMainWorld('tripolyAdmin', {
   listSessions: (filters) => ipcRenderer.invoke('admin:list-sessions', filters),
   listScreenshots: (filters) => ipcRenderer.invoke('admin:list-screenshots', filters),
   fetchScreenshotDataUrl: (screenshotId) => ipcRenderer.invoke('admin:fetch-screenshot', screenshotId),
+  fetchScreenshotThumb: (screenshotId) => ipcRenderer.invoke('admin:fetch-screenshot-thumb', screenshotId),
   saveScreenshotCopy: (screenshotId, suggestedName) =>
     ipcRenderer.invoke('admin:save-screenshot-copy', { screenshotId, suggestedName }),
   deleteScreenshot: (screenshotId) => ipcRenderer.invoke('admin:delete-screenshot', screenshotId),
+  fetchStorageStats: () => ipcRenderer.invoke('admin:fetch-storage-stats'),
+  bulkDeleteScreenshots: (payload) => ipcRenderer.invoke('admin:bulk-delete-screenshots', payload),
+  chooseScreenshotArchiveDir: () => ipcRenderer.invoke('admin:choose-screenshot-archive-dir'),
+  downloadScreenshotsFolder: (payload) => ipcRenderer.invoke('admin:download-screenshots-folder', payload),
+  onDownloadProgress: (cb) => {
+    const handler = (_e, data) => cb(data);
+    ipcRenderer.on('admin:download-progress', handler);
+    return () => ipcRenderer.removeListener('admin:download-progress', handler);
+  },
   chooseExcelDir: () => ipcRenderer.invoke('admin:choose-excel-dir'),
   openExcelDir: () => ipcRenderer.invoke('admin:open-excel-dir'),
   generateAllExcel: () => ipcRenderer.invoke('admin:generate-excel'),

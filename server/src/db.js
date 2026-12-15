@@ -99,8 +99,13 @@ export class InMemoryCollection {
 
   _matches(doc, query = {}) {
     return Object.entries(query).every(([k, v]) => {
-      if (v && typeof v === 'object' && '$ne' in v) {
-        return doc[k] !== v.$ne;
+      if (v && typeof v === 'object') {
+        if ('$ne' in v) return doc[k] !== v.$ne;
+        if (Array.isArray(v.$in)) return v.$in.includes(doc[k]);
+        if (v.$regex !== undefined) {
+          const rx = v.$regex instanceof RegExp ? v.$regex : new RegExp(v.$regex, v.$options || '');
+          return rx.test(String(doc[k] ?? ''));
+        }
       }
       return doc[k] === v;
     });

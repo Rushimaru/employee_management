@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { app, BrowserWindow, dialog, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, nativeImage, shell } = require('electron');
 const { exportMasterExcel, exportUserExcel } = require(
   fs.existsSync(path.join(__dirname, 'excelExport.bundle.cjs'))
     ? './excelExport.bundle.cjs'
@@ -8,6 +8,9 @@ const { exportMasterExcel, exportUserExcel } = require(
 );
 
 const DEFAULT_SERVER_URL = 'https://employee-api.theboxsync.com';
+
+const thumbCache = new Map();
+const MAX_THUMB_CACHE = 300;
 
 let mainWindow = null;
 
@@ -80,18 +83,42 @@ async function apiJson(endpoint, { method = 'GET', body = null, serverUrl = null
   }
 }
 
-async function fetchImageBuffer(screenshotId) {
+async function fetchImageBuffer(screenshotId, timeoutMs = 25000) {
   const settings = loadSettings();
   const baseUrl = String(settings.server_url || DEFAULT_SERVER_URL).trim().replace(/\/+$/, '');
-  const res = await fetch(`${baseUrl}/api/admin/screenshots/${encodeURIComponent(screenshotId)}/image`, {
-    headers: { Authorization: `Bearer ${settings.admin_token}` },
-  });
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status}`);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${baseUrl}/api/admin/screenshots/${encodeURIComponent(screenshotId)}/image`, {
+      headers: { Authorization: `Bearer ${settings.admin_token}` },
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const contentType = res.headers.get('content-type') || 'image/jpeg';
+    const buf = Buffer.from(await res.arrayBuffer());
+    return { buf, contentType };
+  } finally {
+    clearTimeout(timer);
   }
-  const contentType = res.headers.get('content-type') || 'image/jpeg';
-  const buf = Buffer.from(await res.arrayBuffer());
-  return { buf, contentType };
+}
+
+function sanitizeFolderSegment(value, fallback = 'Unknown') {
+  const cleaned = String(value || '')
+    .replace(/[/\\:*?"<>|\x00-\x1f]+/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[. ]+$/, '');
+  return cleaned || fallback;
+}
+
+function formatDateDmyFolder(workDate) {
+  const m = String(workDate || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (m) {
+    return `${m[3]}-${m[2]}-${m[1]}`;
+  }
+  return sanitizeFolderSegment(workDate, 'Unknown-Date');
 }
 
 function createWindow() {
@@ -258,6 +285,39 @@ function registerIpcHandlers() {
     return `data:${contentType};base64,${buf.toString('base64')}`;
   });
 
+  ipcMain.handle('admin:fetch-screenshot-thumb', async (_e, screenshotId) => {
+    if (thumbCache.has(screenshotId)) {
+      const cached = thumbCache.get(screenshotId);
+      thumbCache.delete(screenshotId);
+      thumbCache.set(screenshotId, cached);
+      return cached;
+    }
+    const { buf, contentType } = await fetchImageBuffer(screenshotId, 15000);
+    let dataUrl = '';
+    try {
+      const img = nativeImage.createFromBuffer(buf);
+      if (img && !img.isEmpty()) {
+        const sz = img.getSize();
+        const resized = sz.width > 360 ? img.resize({ width: 360 }) : img;
+        const jpg = resized.toJPEG(62);
+        if (jpg && jpg.length > 0) {
+          dataUrl = `data:image/jpeg;base64,${jpg.toString('base64')}`;
+        }
+      }
+    } catch {
+      // Fall back to original buffer if resize fails
+    }
+    if (!dataUrl) {
+      dataUrl = `data:${contentType};base64,${buf.toString('base64')}`;
+    }
+    thumbCache.set(screenshotId, dataUrl);
+    if (thumbCache.size > MAX_THUMB_CACHE) {
+      const oldestKey = thumbCache.keys().next().value;
+      thumbCache.delete(oldestKey);
+    }
+    return dataUrl;
+  });
+
   ipcMain.handle('admin:save-screenshot-copy', async (_e, { screenshotId, suggestedName }) => {
     const { buf } = await fetchImageBuffer(screenshotId);
     const res = await dialog.showSaveDialog(mainWindow, {
@@ -272,6 +332,146 @@ function registerIpcHandlers() {
   ipcMain.handle('admin:delete-screenshot', (_e, screenshotId) =>
     apiJson(`/api/admin/screenshots/${encodeURIComponent(screenshotId)}`, { method: 'DELETE' })
   );
+
+  ipcMain.handle('admin:fetch-storage-stats', async () => {
+    try {
+      return await apiJson('/api/admin/screenshots/storage-stats');
+    } catch (err) {
+      if (err?.status === 404) return null;
+      throw err;
+    }
+  });
+
+  ipcMain.handle('admin:bulk-delete-screenshots', async (_e, payload = {}) => {
+    const { fallbackIds = [], ...apiPayload } = payload || {};
+    try {
+      return await apiJson('/api/admin/screenshots/bulk-delete', {
+        method: 'POST',
+        body: apiPayload,
+      });
+    } catch (err) {
+      if (err?.status !== 404 || !Array.isArray(fallbackIds) || fallbackIds.length === 0) {
+        throw err;
+      }
+      // Graceful fallback if VPS has not pulled bulk-delete route yet
+      let deletedCount = 0;
+      let cursor = 0;
+      const workerCount = Math.min(5, fallbackIds.length);
+      await Promise.all(
+        Array.from({ length: workerCount }, async () => {
+          while (true) {
+            const idx = cursor;
+            cursor += 1;
+            if (idx >= fallbackIds.length) break;
+            const id = fallbackIds[idx];
+            try {
+              await apiJson(`/api/admin/screenshots/${encodeURIComponent(id)}`, { method: 'DELETE' });
+              deletedCount += 1;
+            } catch {
+              // Ignore individual already-deleted 404
+            }
+          }
+        })
+      );
+      return { ok: true, deleted_count: deletedCount, freed_bytes: 0 };
+    }
+  });
+
+  ipcMain.handle('admin:choose-screenshot-archive-dir', async () => {
+    const settings = loadSettings();
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select Folder to Save Employee Screenshots',
+      defaultPath: settings.screenshot_archive_dir || settings.excel_output_dir,
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (res.canceled || !res.filePaths.length) return '';
+    saveSettings({ screenshot_archive_dir: res.filePaths[0] });
+    return res.filePaths[0];
+  });
+
+  ipcMain.handle('admin:download-screenshots-folder', async (_e, { targetDir, screenshots = [] } = {}) => {
+    if (!targetDir) {
+      throw new Error('Target download folder is required.');
+    }
+    const list = Array.isArray(screenshots) ? screenshots : [];
+    fs.mkdirSync(targetDir, { recursive: true });
+
+    const reservedPaths = new Set();
+    let cursor = 0;
+    let done = 0;
+    let downloadedBytes = 0;
+    const succeededIds = [];
+    const failures = [];
+
+    const reserveUniqueDest = (dir, baseName) => {
+      const ext = path.extname(baseName) || '.jpg';
+      const stem = path.basename(baseName, ext) || 'screenshot';
+      let candidate = path.join(dir, `${stem}${ext}`);
+      let suffix = 2;
+      while (reservedPaths.has(candidate.toLowerCase()) || fs.existsSync(candidate)) {
+        candidate = path.join(dir, `${stem}_${suffix}${ext}`);
+        suffix += 1;
+      }
+      reservedPaths.add(candidate.toLowerCase());
+      return candidate;
+    };
+
+    const workerCount = Math.min(5, Math.max(1, list.length));
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (true) {
+        const idx = cursor;
+        cursor += 1;
+        if (idx >= list.length) break;
+        const sh = list[idx];
+        const empFolder = sanitizeFolderSegment(sh.employee_name || sh.employee_id, 'Unknown_Employee');
+        const dateFolder = formatDateDmyFolder(sh.work_date);
+        const rawBase = path.basename(String(sh.rel_path || `${sh.screenshot_id}.jpg`));
+        const cleanBase = sanitizeFolderSegment(rawBase, `${sh.screenshot_id}.jpg`);
+        const destDir = path.join(targetDir, empFolder, dateFolder);
+
+        try {
+          const { buf } = await fetchImageBuffer(sh.screenshot_id, 30000);
+          if (!buf || buf.length === 0) {
+            throw new Error('Empty image buffer');
+          }
+          fs.mkdirSync(destDir, { recursive: true });
+          const destPath = reserveUniqueDest(destDir, cleanBase);
+          fs.writeFileSync(destPath, buf);
+          downloadedBytes += buf.length;
+          succeededIds.push(sh.screenshot_id);
+        } catch (err) {
+          failures.push({
+            screenshot_id: sh.screenshot_id,
+            error: err?.message || 'Download failed',
+          });
+        } finally {
+          done += 1;
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('admin:download-progress', {
+              done,
+              total: list.length,
+              downloaded: succeededIds.length,
+              failed: failures.length,
+              downloadedBytes,
+              currentLabel: `${empFolder}/${dateFolder}/${cleanBase}`,
+            });
+          }
+        }
+      }
+    });
+
+    await Promise.all(workers);
+    return {
+      ok: failures.length === 0,
+      targetDir,
+      total: list.length,
+      downloaded: succeededIds.length,
+      failed: failures.length,
+      downloadedBytes,
+      succeededIds,
+      failures,
+    };
+  });
 
   ipcMain.handle('admin:choose-excel-dir', async () => {
     const settings = loadSettings();

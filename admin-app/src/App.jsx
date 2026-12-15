@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ADDITIONAL_ADMIN_EMAIL,
   ADMIN_EMAIL,
@@ -183,6 +183,115 @@ function fmtDuration(sec) {
   return `${String(h).padStart(2, '0')}h ${String(m).padStart(2, '0')}m ${String(rem).padStart(2, '0')}s`;
 }
 
+function formatBytes(bytes) {
+  const b = Math.max(0, Number(bytes || 0));
+  if (b >= 1024 * 1024 * 1024) return `${(b / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+  if (b >= 1024) return `${(b / 1024).toFixed(1)} KB`;
+  return `${b} B`;
+}
+
+function formatMonthLabel(ym) {
+  const m = String(ym || '').trim().match(/^(\d{4})-(\d{2})$/);
+  if (!m) return ym || '-';
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const idx = Number(m[2]) - 1;
+  const monName = months[idx] || m[2];
+  return `${m[2]}/${m[1]} (${monName} ${m[1]})`;
+}
+
+function PaginationBar({ page, totalPages, totalItems, pageSize, onPageChange, itemLabel = 'captures' }) {
+  if (totalItems === 0) return null;
+  const startItem = (page - 1) * pageSize + 1;
+  const endItem = Math.min(totalItems, page * pageSize);
+
+  const pageNums = [];
+  if (totalPages <= 7) {
+    for (let i = 1; i <= totalPages; i += 1) pageNums.push(i);
+  } else {
+    pageNums.push(1);
+    const left = Math.max(2, page - 1);
+    const right = Math.min(totalPages - 1, page + 1);
+    if (left > 2) pageNums.push('ellipsis-left');
+    for (let i = left; i <= right; i += 1) pageNums.push(i);
+    if (right < totalPages - 1) pageNums.push('ellipsis-right');
+    pageNums.push(totalPages);
+  }
+
+  return (
+    <div className="pagination-bar">
+      <div className="pagination-info">
+        <span>
+          Showing <strong>{startItem}–{endItem}</strong> of <strong>{totalItems}</strong> {itemLabel}
+        </span>
+        <span className="pagination-page-badge">
+          Page {page} of {totalPages}
+        </span>
+      </div>
+      <div className="pagination-controls">
+        <button
+          type="button"
+          className="page-btn"
+          disabled={page <= 1}
+          onClick={() => onPageChange(1)}
+        >
+          « First
+        </button>
+        <button
+          type="button"
+          className="page-btn"
+          disabled={page <= 1}
+          onClick={() => onPageChange(Math.max(1, page - 1))}
+        >
+          ‹ Previous
+        </button>
+        {pageNums.map((item) =>
+          typeof item === 'string' ? (
+            <span key={item} className="page-ellipsis">
+              …
+            </span>
+          ) : (
+            <button
+              key={item}
+              type="button"
+              className={`page-btn page-num ${item === page ? 'active' : ''}`}
+              onClick={() => onPageChange(item)}
+            >
+              {item}
+            </button>
+          )
+        )}
+        <button
+          type="button"
+          className="page-btn"
+          disabled={page >= totalPages}
+          onClick={() => onPageChange(Math.min(totalPages, page + 1))}
+        >
+          Next ›
+        </button>
+        <button
+          type="button"
+          className="page-btn"
+          disabled={page >= totalPages}
+          onClick={() => onPageChange(totalPages)}
+        >
+          Last »
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function PageLoader({ title = 'Loading data...', subtitle = 'Fetching latest records from server...', compact = false }) {
+  return (
+    <div className="page-loader-card" style={compact ? { padding: '36px 20px', border: 'none', boxShadow: 'none' } : undefined}>
+      <span className="spinner" aria-hidden="true" />
+      <div className="page-loader-title">{title}</div>
+      <div className="page-loader-sub">{subtitle}</div>
+    </div>
+  );
+}
+
 function SplitAuthLayout({ subtitle, children }) {
   return (
     <div className="auth-shell">
@@ -228,6 +337,10 @@ export default function App() {
   const [authError, setAuthError] = useState('');
   const [toast, setToast] = useState({ text: '', isError: false });
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
+  const [manualRefreshing, setManualRefreshing] = useState(false);
+  const [sessLoading, setSessLoading] = useState(false);
+  const [repLoading, setRepLoading] = useState(false);
 
   const [activePage, setActivePage] = useState('approvals');
   const [employees, setEmployees] = useState([]);
@@ -257,9 +370,11 @@ export default function App() {
   const [empBranch, setEmpBranch] = useState('all');
   const [selectedEmpId, setSelectedEmpId] = useState('');
   const [empDetailTab, setEmpDetailTab] = useState('work');
-  const [empSubDate, setEmpSubDate] = useState('');
+  const [empSubDate, setEmpSubDate] = useState(todayIso());
   const [recordStatusFilter, setRecordStatusFilter] = useState('all');
   const [recordSearch, setRecordSearch] = useState('');
+  const [empWorkPage, setEmpWorkPage] = useState(1);
+  const [empSessPage, setEmpSessPage] = useState(1);
   const [editEmpModal, setEditEmpModal] = useState(null);
   const [workModal, setWorkModal] = useState(null);
   const [deleteConfirmModal, setDeleteConfirmModal] = useState(null);
@@ -268,6 +383,7 @@ export default function App() {
   const [sessBranch, setSessBranch] = useState('all');
   const [sessDate, setSessDate] = useState(todayIso());
   const [sessEmpId, setSessEmpId] = useState('');
+  const [sessPage, setSessPage] = useState(1);
 
   // Page 5: Screenshots
   const [shotBranch, setShotBranch] = useState('all');
@@ -277,7 +393,14 @@ export default function App() {
   const [selectedShotId, setSelectedShotId] = useState('');
   const [shotPreviewUrl, setShotPreviewUrl] = useState('');
   const [shotThumbs, setShotThumbs] = useState({});
+  const shotThumbsRef = useRef({});
+  const inFlightThumbsRef = useRef(new Set());
+  const fullPreviewCacheRef = useRef(new Map());
+  const [shotPage, setShotPage] = useState(1);
+  const [empShotPage, setEmpShotPage] = useState(1);
   const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [storageStats, setStorageStats] = useState(null);
+  const [archiveModal, setArchiveModal] = useState(null);
 
   // Page 6: Reports & Excel
   const [excelDir, setExcelDir] = useState('');
@@ -295,8 +418,9 @@ export default function App() {
     setTimeout(() => setToast({ text: '', isError: false }), 3400);
   }, []);
 
-  const refreshAll = useCallback(async () => {
+  const refreshAll = useCallback(async (showLoader = false) => {
     setIsRefreshing(true);
+    if (showLoader) setManualRefreshing(true);
     try {
       const data = await api.fetchDashboardData();
       const empList = data.employees || [];
@@ -315,10 +439,20 @@ export default function App() {
         prev && shotList.some((s) => s.screenshot_id === prev) ? prev : shotList[0]?.screenshot_id || ''
       );
       if (data.policy) setPolicy(normalizePolicy(data.policy));
+      try {
+        if (typeof api.fetchStorageStats === 'function') {
+          const stats = await api.fetchStorageStats();
+          setStorageStats(stats);
+        }
+      } catch {
+        // Ignore storage stats fetch failure if backend is older
+      }
+      setHasLoadedOnce(true);
     } catch (err) {
       showToast(err.message || 'Refresh failed', true);
     } finally {
       setIsRefreshing(false);
+      setManualRefreshing(false);
     }
   }, [showToast]);
 
@@ -338,8 +472,8 @@ export default function App() {
         }
         if (st.admin_token) {
           try {
-            await refreshAll();
             setLoggedIn(true);
+            await refreshAll(true);
           } catch {
             setLoggedIn(false);
           }
@@ -353,30 +487,49 @@ export default function App() {
   useEffect(() => {
     if (!loggedIn) return undefined;
     const id = setInterval(() => {
-      refreshAll();
+      refreshAll(false);
     }, 30000);
     return () => clearInterval(id);
   }, [loggedIn, refreshAll]);
 
   useEffect(() => {
+    shotThumbsRef.current = shotThumbs;
+  }, [shotThumbs]);
+
+  useEffect(() => {
     if (!selectedShotId) {
       setShotPreviewUrl('');
-      return;
+      return undefined;
     }
-    if (shotThumbs[selectedShotId]) {
-      setShotPreviewUrl(shotThumbs[selectedShotId]);
-      return;
+    const cachedFull = fullPreviewCacheRef.current.get(selectedShotId);
+    if (cachedFull) {
+      setShotPreviewUrl(cachedFull);
+      return undefined;
     }
+    if (shotThumbsRef.current[selectedShotId]) {
+      setShotPreviewUrl(shotThumbsRef.current[selectedShotId]);
+    }
+    let cancelled = false;
     api
       .fetchScreenshotDataUrl(selectedShotId)
       .then((url) => {
-        setShotPreviewUrl(url);
+        if (cancelled) return;
         if (url) {
-          setShotThumbs((prev) => ({ ...prev, [selectedShotId]: url }));
+          fullPreviewCacheRef.current.set(selectedShotId, url);
+          if (fullPreviewCacheRef.current.size > 20) {
+            const oldest = fullPreviewCacheRef.current.keys().next().value;
+            fullPreviewCacheRef.current.delete(oldest);
+          }
         }
+        setShotPreviewUrl(url || '');
       })
-      .catch(() => setShotPreviewUrl(''));
-  }, [selectedShotId, shotThumbs]);
+      .catch(() => {
+        if (!cancelled) setShotPreviewUrl('');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedShotId]);
 
   const kpis = useMemo(() => {
     const today = todayIso();
@@ -450,9 +603,25 @@ export default function App() {
   }, [employees, sessBranch]);
 
   const visibleSessions = useMemo(() => {
-    if (sessBranch === 'all') return sessions;
-    return sessions.filter((s) => (empBranchMap.get(s.employee_id) || 'Ahmedabad') === sessBranch);
-  }, [sessions, sessBranch, empBranchMap]);
+    return allSessions.filter((s) => {
+      if (sessDate && s.work_date !== sessDate) return false;
+      if (sessEmpId && s.employee_id !== sessEmpId) return false;
+      if (sessBranch !== 'all' && (empBranchMap.get(s.employee_id) || 'Ahmedabad') !== sessBranch) return false;
+      return true;
+    });
+  }, [allSessions, sessDate, sessEmpId, sessBranch, empBranchMap]);
+
+  const sessPageSize = 25;
+  const totalSessPages = Math.max(1, Math.ceil(visibleSessions.length / sessPageSize));
+  const safeSessPage = Math.min(sessPage, totalSessPages);
+  const pagedSessions = useMemo(() => {
+    const start = (safeSessPage - 1) * sessPageSize;
+    return visibleSessions.slice(start, start + sessPageSize);
+  }, [visibleSessions, safeSessPage, sessPageSize]);
+
+  useEffect(() => {
+    setSessPage(1);
+  }, [sessDate, sessEmpId, sessBranch]);
 
   const filteredEmployees = useMemo(() => {
     const q = empSearch.trim().toLowerCase();
@@ -467,14 +636,53 @@ export default function App() {
   }, [employees, empSearch, shotBranch]);
 
   const visibleScreenshots = useMemo(() => {
-    if (shotBranch === 'all') return screenshots;
-    return screenshots.filter((sh) => (empBranchMap.get(sh.employee_id) || 'Ahmedabad') === shotBranch);
-  }, [screenshots, shotBranch, empBranchMap]);
+    return allScreenshots.filter((sh) => {
+      if (shotDate && sh.work_date !== shotDate) return false;
+      if (shotEmpId && sh.employee_id !== shotEmpId) return false;
+      if (shotBranch !== 'all' && (empBranchMap.get(sh.employee_id) || 'Ahmedabad') !== shotBranch) return false;
+      return true;
+    });
+  }, [allScreenshots, shotDate, shotEmpId, shotBranch, empBranchMap]);
 
   const visibleAllScreenshots = useMemo(() => {
     if (shotBranch === 'all') return allScreenshots;
     return allScreenshots.filter((sh) => (empBranchMap.get(sh.employee_id) || 'Ahmedabad') === shotBranch);
   }, [allScreenshots, shotBranch, empBranchMap]);
+
+  const shotCountsByEmp = useMemo(() => {
+    const todayKey = todayIso();
+    const totalByEmp = new Map();
+    const todayByEmp = new Map();
+    let visibleTotal = 0;
+    let visibleToday = 0;
+    for (const sh of allScreenshots) {
+      totalByEmp.set(sh.employee_id, (totalByEmp.get(sh.employee_id) || 0) + 1);
+      if (sh.work_date === todayKey) {
+        todayByEmp.set(sh.employee_id, (todayByEmp.get(sh.employee_id) || 0) + 1);
+      }
+      if (shotBranch === 'all' || (empBranchMap.get(sh.employee_id) || 'Ahmedabad') === shotBranch) {
+        visibleTotal += 1;
+        if (sh.work_date === todayKey) visibleToday += 1;
+      }
+    }
+    return { totalByEmp, todayByEmp, visibleTotal, visibleToday };
+  }, [allScreenshots, shotBranch, empBranchMap]);
+
+  const shotPageSize = shotViewMode === 'grid' ? 24 : 50;
+  const totalShotPages = Math.max(1, Math.ceil(visibleScreenshots.length / shotPageSize));
+  const safeShotPage = Math.min(shotPage, totalShotPages);
+  const pagedScreenshots = useMemo(() => {
+    const start = (safeShotPage - 1) * shotPageSize;
+    return visibleScreenshots.slice(start, start + shotPageSize);
+  }, [visibleScreenshots, safeShotPage, shotPageSize]);
+
+  useEffect(() => {
+    setShotPage(1);
+  }, [shotDate, shotEmpId, shotBranch, shotViewMode]);
+
+  useEffect(() => {
+    setEmpShotPage(1);
+  }, [selectedEmpId, empSubDate, empBranch]);
 
   const repBranchEmployees = useMemo(() => {
     const sorted = [...employees].sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
@@ -542,34 +750,98 @@ export default function App() {
     };
   }, [selectedEmpRecords, selectedEmpSessions, selectedEmpScreenshots]);
 
+  const empRowPageSize = 25;
+  const totalEmpWorkPages = Math.max(1, Math.ceil(selectedEmpRecords.length / empRowPageSize));
+  const safeEmpWorkPage = Math.min(empWorkPage, totalEmpWorkPages);
+  const pagedEmpRecords = useMemo(() => {
+    const start = (safeEmpWorkPage - 1) * empRowPageSize;
+    return selectedEmpRecords.slice(start, start + empRowPageSize);
+  }, [selectedEmpRecords, safeEmpWorkPage, empRowPageSize]);
+
+  const totalEmpSessPages = Math.max(1, Math.ceil(selectedEmpSessions.length / empRowPageSize));
+  const safeEmpSessPage = Math.min(empSessPage, totalEmpSessPages);
+  const pagedEmpSessions = useMemo(() => {
+    const start = (safeEmpSessPage - 1) * empRowPageSize;
+    return selectedEmpSessions.slice(start, start + empRowPageSize);
+  }, [selectedEmpSessions, safeEmpSessPage, empRowPageSize]);
+
+  useEffect(() => {
+    setEmpWorkPage(1);
+  }, [selectedEmpId, empSubDate, empBranch, recordStatusFilter, recordSearch]);
+
+  useEffect(() => {
+    setEmpSessPage(1);
+  }, [selectedEmpId, empSubDate, empBranch]);
+
+  const empShotPageSize = 24;
+  const totalEmpShotPages = Math.max(1, Math.ceil(selectedEmpScreenshots.length / empShotPageSize));
+  const safeEmpShotPage = Math.min(empShotPage, totalEmpShotPages);
+  const pagedEmpScreenshots = useMemo(() => {
+    const start = (safeEmpShotPage - 1) * empShotPageSize;
+    return selectedEmpScreenshots.slice(start, start + empShotPageSize);
+  }, [selectedEmpScreenshots, safeEmpShotPage, empShotPageSize]);
+
+  useEffect(() => {
+    if (typeof api.onDownloadProgress !== 'function') return undefined;
+    return api.onDownloadProgress((prog) => {
+      setArchiveModal((prev) => (prev ? { ...prev, progress: prog } : prev));
+    });
+  }, []);
+
   useEffect(() => {
     let targetList = [];
     if (activePage === 'screenshots' && shotViewMode === 'grid') {
-      targetList = visibleScreenshots.slice(0, 24);
+      targetList = pagedScreenshots;
     } else if (activePage === 'employees' && empDetailTab === 'screenshots') {
-      targetList = selectedEmpScreenshots.slice(0, 24);
+      targetList = pagedEmpScreenshots;
     }
-    if (!targetList.length) return;
+    if (!targetList.length) return undefined;
     let cancelled = false;
-    const missing = targetList.filter((sh) => !shotThumbs[sh.screenshot_id]);
-    if (!missing.length) return;
-    (async () => {
-      for (const sh of missing) {
-        if (cancelled) break;
+    const missing = targetList.filter(
+      (sh) => !shotThumbsRef.current[sh.screenshot_id] && !inFlightThumbsRef.current.has(sh.screenshot_id)
+    );
+    if (!missing.length) return undefined;
+
+    const thumbFetcher =
+      typeof api.fetchScreenshotThumb === 'function'
+        ? api.fetchScreenshotThumb
+        : api.fetchScreenshotDataUrl;
+
+    let cursor = 0;
+    const workerCount = Math.min(4, missing.length);
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (!cancelled) {
+        const idx = cursor;
+        cursor += 1;
+        if (idx >= missing.length) break;
+        const sh = missing[idx];
+        inFlightThumbsRef.current.add(sh.screenshot_id);
         try {
-          const url = await api.fetchScreenshotDataUrl(sh.screenshot_id);
+          const url = await thumbFetcher(sh.screenshot_id);
           if (!cancelled && url) {
-            setShotThumbs((prev) => ({ ...prev, [sh.screenshot_id]: url }));
+            setShotThumbs((prev) => {
+              const next = { ...prev, [sh.screenshot_id]: url };
+              const keys = Object.keys(next);
+              if (keys.length > 160) {
+                for (let k = 0; k < keys.length - 160; k += 1) {
+                  delete next[keys[k]];
+                }
+              }
+              return next;
+            });
           }
         } catch {
           // ignore individual thumbnail fetch error
+        } finally {
+          inFlightThumbsRef.current.delete(sh.screenshot_id);
         }
       }
-    })();
+    });
+    Promise.all(workers);
     return () => {
       cancelled = true;
     };
-  }, [activePage, shotViewMode, visibleScreenshots, empDetailTab, selectedEmpScreenshots, shotThumbs]);
+  }, [activePage, shotViewMode, pagedScreenshots, empDetailTab, pagedEmpScreenshots]);
 
   const activeLightboxPool = useMemo(
     () => (activePage === 'employees' ? selectedEmpScreenshots : visibleScreenshots),
@@ -595,8 +867,13 @@ export default function App() {
       const cur = selectedShotIndex >= 0 ? selectedShotIndex : 0;
       const next = (cur + delta + activeLightboxPool.length) % activeLightboxPool.length;
       setSelectedShotId(activeLightboxPool[next].screenshot_id);
+      if (activePage === 'screenshots') {
+        setShotPage(Math.floor(next / shotPageSize) + 1);
+      } else if (activePage === 'employees') {
+        setEmpShotPage(Math.floor(next / empShotPageSize) + 1);
+      }
     },
-    [activeLightboxPool, selectedShotIndex]
+    [activeLightboxPool, selectedShotIndex, activePage, shotPageSize, empShotPageSize]
   );
 
   useEffect(() => {
@@ -612,8 +889,9 @@ export default function App() {
 
   if (!authReady) {
     return (
-      <div style={{ display: 'flex', height: '100%', alignItems: 'center', justifyContent: 'center', fontWeight: 700 }}>
-        Connecting to TRIPOLY Server...
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12, height: '100%', alignItems: 'center', justifyContent: 'center', fontWeight: 700 }}>
+        <span className="spinner" />
+        <span>Connecting to TRIPOLY Server...</span>
       </div>
     );
   }
@@ -653,8 +931,9 @@ export default function App() {
         }
         setPassword('');
         setConfirmPassword('');
+        setHasLoadedOnce(false);
         setLoggedIn(true);
-        await refreshAll();
+        await refreshAll(true);
       } catch (err) {
         setAuthError(err.message || 'Authentication failed');
       }
@@ -805,87 +1084,115 @@ export default function App() {
     });
   };
 
+  const applySessFilterInstant = (nextDate = sessDate, nextEmpId = sessEmpId, nextBranch = sessBranch) => {
+    setSessDate(nextDate);
+    setSessEmpId(nextEmpId);
+    setSessBranch(nextBranch);
+    setSessPage(1);
+  };
+
   const loadSessions = async (dateVal = sessDate, empIdVal = sessEmpId) => {
     setSessDate(dateVal);
     setSessEmpId(empIdVal);
+    setSessPage(1);
+    setSessLoading(true);
     try {
       const list = await api.listSessions({ workDate: String(dateVal || '').trim(), employeeId: empIdVal || '' });
       setSessions(list);
     } catch (err) {
       showToast(err.message, true);
+    } finally {
+      setSessLoading(false);
+    }
+  };
+
+  const applyShotFilterInstant = (nextDate = shotDate, nextEmpId = shotEmpId, nextBranch = shotBranch) => {
+    setShotDate(nextDate);
+    setShotEmpId(nextEmpId);
+    setShotBranch(nextBranch);
+    setShotPage(1);
+    const matched = allScreenshots.filter((s) => {
+      if (nextDate && s.work_date !== nextDate) return false;
+      if (nextEmpId && s.employee_id !== nextEmpId) return false;
+      if (nextBranch !== 'all' && (empBranchMap.get(s.employee_id) || 'Ahmedabad') !== nextBranch) {
+        return false;
+      }
+      return true;
+    });
+    if (matched.length > 0 && !matched.some((s) => s.screenshot_id === selectedShotId)) {
+      setSelectedShotId(matched[0].screenshot_id);
+    } else if (matched.length === 0) {
+      setSelectedShotId('');
     }
   };
 
   const loadScreenshots = async (dateVal = shotDate, empIdVal = shotEmpId, branchVal = shotBranch) => {
-    setShotDate(dateVal);
-    setShotEmpId(empIdVal);
+    applyShotFilterInstant(dateVal, empIdVal, branchVal);
     try {
       const list = await api.listScreenshots({ workDate: String(dateVal || '').trim(), employeeId: empIdVal || '' });
       setScreenshots(list);
-      const branchFiltered =
-        branchVal === 'all'
-          ? list
-          : list.filter((s) => (empBranchMap.get(s.employee_id) || 'Ahmedabad') === branchVal);
-      if (branchFiltered.length > 0 && !branchFiltered.some((s) => s.screenshot_id === selectedShotId)) {
-        setSelectedShotId(branchFiltered[0].screenshot_id);
-      } else if (branchFiltered.length === 0) {
-        setSelectedShotId('');
-      }
     } catch (err) {
       showToast(err.message, true);
     }
   };
 
   const generateTextReport = async () => {
-    const emp = employees.find((e) => e.name === repEmpName) || null;
-    const empId = emp?.employee_id || '';
-    const [sessList, shotList] = await Promise.all([
-      api.listSessions({ workDate: repDate, employeeId: empId }),
-      api.listScreenshots({ workDate: repDate, employeeId: empId }),
-    ]);
-    const recList = records.filter((r) => r.work_date === repDate && (!empId || r.employee_id === empId));
+    setRepLoading(true);
+    try {
+      const emp = employees.find((e) => e.name === repEmpName) || null;
+      const empId = emp?.employee_id || '';
+      const [sessList, shotList] = await Promise.all([
+        api.listSessions({ workDate: repDate, employeeId: empId }),
+        api.listScreenshots({ workDate: repDate, employeeId: empId }),
+      ]);
+      const recList = records.filter((r) => r.work_date === repDate && (!empId || r.employee_id === empId));
 
-    const scopeLabel = emp
-      ? emp.name
-      : repBranch !== 'all'
-      ? `${repBranch} Branch (All Employees)`
-      : 'All Employees';
+      const scopeLabel = emp
+        ? emp.name
+        : repBranch !== 'all'
+        ? `${repBranch} Branch (All Employees)`
+        : 'All Employees';
 
-    const lines = [
-      'TRIPOLY STUDIO — DAILY ATTENDANCE, IDLE & WORK REPORT',
-      `Date: ${formatDateDmy(repDate)} | Scope: ${scopeLabel}`,
-      '='.repeat(74),
-    ];
-    const targetEmps = emp
-      ? [emp]
-      : [...employees]
-          .filter((e) => repBranch === 'all' || (e.branch || 'Ahmedabad') === repBranch)
-          .sort((a, b) => String(a.name).localeCompare(String(b.name)));
-    for (const e of targetEmps) {
-      const eSess = sessList.filter((s) => s.employee_id === e.employee_id);
-      const eRecs = recList.filter((r) => r.employee_id === e.employee_id);
-      const eShots = shotList.filter((sh) => sh.employee_id === e.employee_id);
-      const actSec = eSess.reduce((a, s) => a + Number(s.active_seconds || 0), 0);
-      const rndSec = eSess.reduce((a, s) => a + Number(s.render_seconds || 0), 0);
-      const idleSec = eSess.reduce((a, s) => a + Number(s.idle_seconds || 0), 0);
-      lines.push(`EMPLOYEE: ${e.name} (${e.role || '-'}) | Branch: ${e.branch || 'Ahmedabad'} | PC: ${e.pc_id}`);
-      lines.push(`Sessions: ${eSess.length} | Active: ${fmtDuration(actSec)} | Render: ${fmtDuration(rndSec)} | Idle: ${fmtDuration(idleSec)} | Screenshots: ${eShots.length}`);
-      for (const s of eSess) {
-        lines.push(`  - Login: ${formatDateTimeDmy(s.login_at)} | System Close: ${s.logout_at ? formatDateTimeDmy(s.logout_at) : 'Active'} (${formatSessionReason(s.logout_reason)})`);
+      const lines = [
+        'TRIPOLY STUDIO — DAILY ATTENDANCE, IDLE & WORK REPORT',
+        `Date: ${formatDateDmy(repDate)} | Scope: ${scopeLabel}`,
+        '='.repeat(74),
+      ];
+      const targetEmps = emp
+        ? [emp]
+        : [...employees]
+            .filter((e) => repBranch === 'all' || (e.branch || 'Ahmedabad') === repBranch)
+            .sort((a, b) => String(a.name).localeCompare(String(b.name)));
+      for (const e of targetEmps) {
+        const eSess = sessList.filter((s) => s.employee_id === e.employee_id);
+        const eRecs = recList.filter((r) => r.employee_id === e.employee_id);
+        const eShots = shotList.filter((sh) => sh.employee_id === e.employee_id);
+        const actSec = eSess.reduce((a, s) => a + Number(s.active_seconds || 0), 0);
+        const rndSec = eSess.reduce((a, s) => a + Number(s.render_seconds || 0), 0);
+        const idleSec = eSess.reduce((a, s) => a + Number(s.idle_seconds || 0), 0);
+        lines.push(`EMPLOYEE: ${e.name} (${e.role || '-'}) | Branch: ${e.branch || 'Ahmedabad'} | PC: ${e.pc_id}`);
+        lines.push(`Sessions: ${eSess.length} | Active: ${fmtDuration(actSec)} | Render: ${fmtDuration(rndSec)} | Idle: ${fmtDuration(idleSec)} | Screenshots: ${eShots.length}`);
+        for (const s of eSess) {
+          lines.push(`  - Login: ${formatDateTimeDmy(s.login_at)} | System Close: ${s.logout_at ? formatDateTimeDmy(s.logout_at) : 'Active'} (${formatSessionReason(s.logout_reason)})`);
+        }
+        for (const r of eRecs) {
+          const projStr = getProjectList(r).join(', ') || '-';
+          lines.push(
+            `  Work [${projStr}]: Start=${r.started_at ? formatDateTimeDmy(r.started_at) : '-'} | Completed=${
+              r.completed_at ? formatDateTimeDmy(r.completed_at) : '-'
+            } | Status=${r.status} | Hours=${r.work_hours ?? '-'}`
+          );
+          lines.push(`  Task: ${r.task || '-'}`);
+        }
+        lines.push('-'.repeat(74));
       }
-      for (const r of eRecs) {
-        const projStr = getProjectList(r).join(', ') || '-';
-        lines.push(
-          `  Work [${projStr}]: Start=${r.started_at ? formatDateTimeDmy(r.started_at) : '-'} | Completed=${
-            r.completed_at ? formatDateTimeDmy(r.completed_at) : '-'
-          } | Status=${r.status} | Hours=${r.work_hours ?? '-'}`
-        );
-        lines.push(`  Task: ${r.task || '-'}`);
-      }
-      lines.push('-'.repeat(74));
+      lines.push(`Admin: ${ADMIN_EMAIL} | ${ADMIN_PHONE}   Additional: ${ADDITIONAL_ADMIN_EMAIL}`);
+      setRepText(lines.join('\n'));
+    } catch (err) {
+      showToast(err?.message || 'Failed to generate report', true);
+    } finally {
+      setRepLoading(false);
     }
-    lines.push(`Admin: ${ADMIN_EMAIL} | ${ADMIN_PHONE}   Additional: ${ADDITIONAL_ADMIN_EMAIL}`);
-    setRepText(lines.join('\n'));
   };
 
   const pageMeta = PAGE_META[activePage] || PAGE_META.approvals;
@@ -939,6 +1246,7 @@ export default function App() {
             className="sidebar-btn danger"
             onClick={async () => {
               await api.logout();
+              setHasLoadedOnce(false);
               setLoggedIn(false);
             }}
           >
@@ -965,7 +1273,7 @@ export default function App() {
                 ? `${policy.screenshot_interval_seconds}s shot`
                 : 'shots off'}
             </span>
-            <button type="button" className="btn btn-primary btn-sm" onClick={refreshAll} disabled={isRefreshing}>
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => refreshAll(true)} disabled={isRefreshing}>
               {isRefreshing ? 'Refreshing...' : '↻ Refresh Data'}
             </button>
           </div>
@@ -988,7 +1296,7 @@ export default function App() {
                   {kpis.pendingCnt > 0 ? 'Action Needed' : 'All Clear'}
                 </span>
               </div>
-              <div className="kpi-value">{kpis.pendingCnt}</div>
+              <div className="kpi-value">{!hasLoadedOnce || manualRefreshing ? '...' : kpis.pendingCnt}</div>
               <div className="kpi-sub">Click to review pending PC requests →</div>
             </button>
 
@@ -1002,7 +1310,7 @@ export default function App() {
                 <span className="pill pill-ok">Active Roster</span>
               </div>
               <div className="kpi-value">
-                {kpis.approvedCnt} / {employees.length}
+                {!hasLoadedOnce || manualRefreshing ? '...' : `${kpis.approvedCnt} / ${employees.length}`}
               </div>
               <div className="kpi-sub">Click to manage roster &amp; work logs →</div>
             </button>
@@ -1014,9 +1322,11 @@ export default function App() {
             >
               <div className="kpi-top">
                 <span className="kpi-label">Tracked Hours Today</span>
-                <span className="pill pill-blue">{kpis.todaySessCount} sessions</span>
+                <span className="pill pill-blue">{!hasLoadedOnce || manualRefreshing ? '...' : `${kpis.todaySessCount} sessions`}</span>
               </div>
-              <div className="kpi-value" style={{ fontSize: 22 }}>{fmtDuration(kpis.actSec)}</div>
+              <div className="kpi-value" style={{ fontSize: 22 }}>
+                {!hasLoadedOnce || manualRefreshing ? '...' : fmtDuration(kpis.actSec)}
+              </div>
               <div className="kpi-sub">Render: {fmtDuration(kpis.renderSec)} • Idle: {fmtDuration(kpis.idleSec)} →</div>
             </button>
 
@@ -1027,13 +1337,17 @@ export default function App() {
             >
               <div className="kpi-top">
                 <span className="kpi-label">Captures Today</span>
-                <span className="pill pill-muted">Cloud Storage</span>
+                <span className="pill pill-muted">VPS Storage</span>
               </div>
-              <div className="kpi-value">{kpis.todayShots}</div>
+              <div className="kpi-value">{!hasLoadedOnce || manualRefreshing ? '...' : kpis.todayShots}</div>
               <div className="kpi-sub">Open Screenshot Gallery →</div>
             </button>
           </div>
 
+          {(!hasLoadedOnce || manualRefreshing) ? (
+            <PageLoader title={`Loading ${pageMeta.title}...`} />
+          ) : (
+            <>
           {/* PAGE 1: PC APPROVALS */}
           {activePage === 'approvals' && (
             <div className="card">
@@ -1339,16 +1653,25 @@ export default function App() {
                       ))}
                     </select>
                     <DatePickerInput value={empSubDate} onChange={setEmpSubDate} width={150} />
-                    <button type="button" className="btn btn-primary btn-sm" onClick={() => refreshAll()}>
-                      Apply
-                    </button>
-                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => setEmpSubDate(todayIso())}>
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${empSubDate === todayIso() ? 'btn-primary' : 'btn-ghost'}`}
+                      onClick={() => setEmpSubDate(todayIso())}
+                    >
                       Today
                     </button>
-                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => setEmpSubDate(yesterdayIso())}>
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${empSubDate === yesterdayIso() ? 'btn-primary' : 'btn-ghost'}`}
+                      onClick={() => setEmpSubDate(yesterdayIso())}
+                    >
                       Yesterday
                     </button>
-                    <button type="button" className="btn btn-ghost btn-sm" onClick={() => setEmpSubDate('')}>
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${empSubDate === '' ? 'btn-primary' : 'btn-ghost'}`}
+                      onClick={() => setEmpSubDate('')}
+                    >
                       All Dates
                     </button>
                   </div>
@@ -1536,6 +1859,19 @@ export default function App() {
                         />
                       </div>
 
+                      {selectedEmpRecords.length > 0 && (
+                        <div style={{ marginBottom: 12 }}>
+                          <PaginationBar
+                            page={safeEmpWorkPage}
+                            totalPages={totalEmpWorkPages}
+                            totalItems={selectedEmpRecords.length}
+                            pageSize={empRowPageSize}
+                            onPageChange={setEmpWorkPage}
+                            itemLabel="entries"
+                          />
+                        </div>
+                      )}
+
                       <div className="table-wrap">
                         <table>
                           <thead>
@@ -1552,7 +1888,7 @@ export default function App() {
                             </tr>
                           </thead>
                           <tbody>
-                            {selectedEmpRecords.map((r) => {
+                            {pagedEmpRecords.map((r) => {
                               const projList = getProjectList(r);
                               return (
                                 <tr
@@ -1664,16 +2000,32 @@ export default function App() {
                           </tbody>
                         </table>
                       </div>
+                      {totalEmpWorkPages > 1 && (
+                        <div style={{ marginTop: 12 }}>
+                          <PaginationBar
+                            page={safeEmpWorkPage}
+                            totalPages={totalEmpWorkPages}
+                            totalItems={selectedEmpRecords.length}
+                            pageSize={empRowPageSize}
+                            onPageChange={setEmpWorkPage}
+                            itemLabel="entries"
+                          />
+                        </div>
+                      )}
                     </>
                   )}
 
                   {empDetailTab === 'sessions' && (
                     <>
-                      <div className="toolbar" style={{ marginBottom: 12 }}>
-                        <div style={{ fontSize: 12, color: 'var(--muted)' }}>
-                          Showing {selectedEmpSessions.length} session(s) for {selectedEmployee ? selectedEmployee.name : 'All Employees'}
-                          {empSubDate ? ` on ${formatDateDmy(empSubDate)}` : ''}
-                        </div>
+                      <div style={{ marginBottom: 12 }}>
+                        <PaginationBar
+                          page={safeEmpSessPage}
+                          totalPages={totalEmpSessPages}
+                          totalItems={selectedEmpSessions.length}
+                          pageSize={empRowPageSize}
+                          onPageChange={setEmpSessPage}
+                          itemLabel="sessions"
+                        />
                       </div>
 
                       <div className="table-wrap">
@@ -1694,7 +2046,7 @@ export default function App() {
                             </tr>
                           </thead>
                           <tbody>
-                            {selectedEmpSessions.map((s) => {
+                            {pagedEmpSessions.map((s) => {
                               const act = Number(s.active_seconds || 0);
                               const rnd = Number(s.render_seconds || 0);
                               const idle = Number(s.idle_seconds || 0);
@@ -1751,19 +2103,35 @@ export default function App() {
                           </tbody>
                         </table>
                       </div>
+                      {totalEmpSessPages > 1 && (
+                        <div style={{ marginTop: 12 }}>
+                          <PaginationBar
+                            page={safeEmpSessPage}
+                            totalPages={totalEmpSessPages}
+                            totalItems={selectedEmpSessions.length}
+                            pageSize={empRowPageSize}
+                            onPageChange={setEmpSessPage}
+                            itemLabel="sessions"
+                          />
+                        </div>
+                      )}
                     </>
                   )}
 
                   {empDetailTab === 'screenshots' && (
                     <>
-                      <div className="toolbar" style={{ marginBottom: 12 }}>
-                        <div style={{ fontSize: 12, color: 'var(--muted)' }}>
-                          Showing {selectedEmpScreenshots.length} capture(s) • Click any capture to zoom fullscreen or save/delete.
-                        </div>
+                      <div style={{ marginBottom: 12 }}>
+                        <PaginationBar
+                          page={safeEmpShotPage}
+                          totalPages={totalEmpShotPages}
+                          totalItems={selectedEmpScreenshots.length}
+                          pageSize={empShotPageSize}
+                          onPageChange={setEmpShotPage}
+                        />
                       </div>
 
                       <div className="shot-grid" style={{ maxHeight: 460 }}>
-                        {selectedEmpScreenshots.map((sh) => {
+                        {pagedEmpScreenshots.map((sh) => {
                           const thumbUrl = shotThumbs[sh.screenshot_id] || '';
                           const timeLabel = String(sh.captured_at || '').slice(11, 19) || sh.work_date;
                           const fileName = String(sh.rel_path || '').split('/').pop() || sh.rel_path;
@@ -1780,7 +2148,10 @@ export default function App() {
                                 {thumbUrl ? (
                                   <img src={thumbUrl} alt={fileName} className="shot-card-img" />
                                 ) : (
-                                  <span>Loading preview...</span>
+                                  <span className="inline-loader">
+                                    <span className="spinner spinner-sm" />
+                                    <span>Loading...</span>
+                                  </span>
                                 )}
                                 <span className="shot-card-source">{sh.source || 'auto'}</span>
                                 <span className="shot-card-time">{timeLabel}</span>
@@ -2184,14 +2555,13 @@ export default function App() {
                     value={sessBranch}
                     onChange={(e) => {
                       const nextBranch = e.target.value;
-                      setSessBranch(nextBranch);
-                      if (
+                      const nextEmp =
                         nextBranch !== 'all' &&
                         sessEmpId &&
                         (empBranchMap.get(sessEmpId) || 'Ahmedabad') !== nextBranch
-                      ) {
-                        loadSessions(sessDate, '');
-                      }
+                          ? ''
+                          : sessEmpId;
+                      applySessFilterInstant(sessDate, nextEmp, nextBranch);
                     }}
                   >
                     <option value="all">All Branches</option>
@@ -2204,7 +2574,7 @@ export default function App() {
                   <select
                     style={{ width: 175 }}
                     value={sessEmpId}
-                    onChange={(e) => loadSessions(sessDate, e.target.value)}
+                    onChange={(e) => applySessFilterInstant(sessDate, e.target.value)}
                   >
                     <option value="">All Employees</option>
                     {sessBranchEmployees.map((e) => (
@@ -2213,22 +2583,52 @@ export default function App() {
                       </option>
                     ))}
                   </select>
-                  <DatePickerInput value={sessDate} onChange={setSessDate} width={155} />
-                  <button type="button" className="btn btn-primary btn-sm" onClick={() => loadSessions(sessDate, sessEmpId)}>
-                    Apply Filter
-                  </button>
-                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => loadSessions(todayIso(), sessEmpId)}>
+                  <DatePickerInput
+                    value={sessDate}
+                    onChange={(val) => applySessFilterInstant(val, sessEmpId)}
+                    width={155}
+                  />
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${sessDate === todayIso() ? 'btn-primary' : 'btn-ghost'}`}
+                    onClick={() => applySessFilterInstant(todayIso(), sessEmpId)}
+                  >
                     Today
                   </button>
-                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => loadSessions(yesterdayIso(), sessEmpId)}>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${sessDate === yesterdayIso() ? 'btn-primary' : 'btn-ghost'}`}
+                    onClick={() => applySessFilterInstant(yesterdayIso(), sessEmpId)}
+                  >
                     Yesterday
                   </button>
-                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => loadSessions('', sessEmpId)}>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${sessDate === '' ? 'btn-primary' : 'btn-ghost'}`}
+                    onClick={() => applySessFilterInstant('', sessEmpId)}
+                  >
                     All Dates
                   </button>
                 </div>
               </div>
 
+              {visibleSessions.length > 0 && (
+                <div style={{ marginBottom: 14 }}>
+                  <PaginationBar
+                    page={safeSessPage}
+                    totalPages={totalSessPages}
+                    totalItems={visibleSessions.length}
+                    pageSize={sessPageSize}
+                    onPageChange={setSessPage}
+                    itemLabel="sessions"
+                  />
+                </div>
+              )}
+
+              {sessLoading ? (
+                <PageLoader title="Loading Workstation Sessions..." compact />
+              ) : (
+              <>
               <div className="table-wrap">
                 <table>
                   <thead>
@@ -2248,7 +2648,7 @@ export default function App() {
                     </tr>
                   </thead>
                   <tbody>
-                    {visibleSessions.map((s) => {
+                    {pagedSessions.map((s) => {
                       const act = Number(s.active_seconds || 0);
                       const rnd = Number(s.render_seconds || 0);
                       const idle = Number(s.idle_seconds || 0);
@@ -2306,6 +2706,20 @@ export default function App() {
                   </tbody>
                 </table>
               </div>
+              {totalSessPages > 1 && (
+                <div style={{ marginTop: 14 }}>
+                  <PaginationBar
+                    page={safeSessPage}
+                    totalPages={totalSessPages}
+                    totalItems={visibleSessions.length}
+                    pageSize={sessPageSize}
+                    onPageChange={setSessPage}
+                    itemLabel="sessions"
+                  />
+                </div>
+              )}
+              </>
+              )}
             </div>
           )}
 
@@ -2324,24 +2738,13 @@ export default function App() {
                     value={shotBranch}
                     onChange={(e) => {
                       const nextBranch = e.target.value;
-                      setShotBranch(nextBranch);
-                      if (
+                      const nextEmp =
                         nextBranch !== 'all' &&
                         shotEmpId &&
                         (empBranchMap.get(shotEmpId) || 'Ahmedabad') !== nextBranch
-                      ) {
-                        loadScreenshots(shotDate, '', nextBranch);
-                        return;
-                      }
-                      const pool =
-                        nextBranch === 'all'
-                          ? screenshots
-                          : screenshots.filter(
-                              (sh) => (empBranchMap.get(sh.employee_id) || 'Ahmedabad') === nextBranch
-                            );
-                      if (!pool.some((sh) => sh.screenshot_id === selectedShotId)) {
-                        setSelectedShotId(pool[0]?.screenshot_id || '');
-                      }
+                          ? ''
+                          : shotEmpId;
+                      applyShotFilterInstant(shotDate, nextEmp, nextBranch);
                     }}
                   >
                     <option value="all">All Branches</option>
@@ -2360,7 +2763,7 @@ export default function App() {
                     <button
                       type="button"
                       className={`emp-dir-item ${!shotEmpId ? 'active' : ''}`}
-                      onClick={() => loadScreenshots(shotDate, '')}
+                      onClick={() => applyShotFilterInstant(shotDate, '')}
                     >
                       <div className="emp-dir-top">
                         <span className="emp-dir-name">
@@ -2374,21 +2777,21 @@ export default function App() {
                           : `Combined captures for ${shotBranch}`}
                       </div>
                       <div className="emp-dir-counts">
-                        <span>{visibleAllScreenshots.filter((sh) => sh.work_date === todayKey).length} today</span>
-                        <span>• {visibleAllScreenshots.length} total</span>
+                        <span>{shotCountsByEmp.visibleToday} today</span>
+                        <span>• {shotCountsByEmp.visibleTotal} total</span>
                       </div>
                     </button>
 
                     {filteredEmployees.map((e) => {
                       const isActive = shotEmpId === e.employee_id;
-                      const eShots = allScreenshots.filter((sh) => sh.employee_id === e.employee_id);
-                      const eTodayShots = eShots.filter((sh) => sh.work_date === todayKey).length;
+                      const eTotalShots = shotCountsByEmp.totalByEmp.get(e.employee_id) || 0;
+                      const eTodayShots = shotCountsByEmp.todayByEmp.get(e.employee_id) || 0;
                       return (
                         <button
                           key={e.employee_id}
                           type="button"
                           className={`emp-dir-item ${isActive ? 'active' : ''}`}
-                          onClick={() => loadScreenshots(shotDate, e.employee_id)}
+                          onClick={() => applyShotFilterInstant(shotDate, e.employee_id)}
                         >
                           <div className="emp-dir-top">
                             <span className="emp-dir-name">{e.name}</span>
@@ -2400,7 +2803,7 @@ export default function App() {
                             {e.role || 'Team Member'} • {e.branch || 'Ahmedabad'} • <code>{e.pc_id}</code>
                           </div>
                           <div className="emp-dir-counts">
-                            <span>{eShots.length} shots</span>
+                            <span>{eTotalShots} shots</span>
                             <span>• {eTodayShots} today</span>
                           </div>
                         </button>
@@ -2455,68 +2858,128 @@ export default function App() {
                           </div>
                         )}
 
-                      <div className="segmented-toggle">
+                      <div className="action-row">
+                        {storageStats ? (
+                          <span className="pill pill-blue" title="Current VPS screenshot storage usage">
+                            VPS Storage: {formatBytes(storageStats.total_bytes)} ({storageStats.total_count})
+                          </span>
+                        ) : (
+                          <span className="pill pill-blue" title="Total screenshots on VPS">
+                            VPS Shots: {allScreenshots.length}
+                          </span>
+                        )}
                         <button
                           type="button"
-                          className={`segmented-btn ${shotViewMode === 'grid' ? 'active' : ''}`}
-                          onClick={() => setShotViewMode('grid')}
+                          className="btn btn-primary btn-sm"
+                          onClick={() =>
+                            setArchiveModal({
+                              mode: 'download',
+                              month: 'all',
+                              branch: shotBranch,
+                              employeeId: shotEmpId,
+                              workDate: '',
+                              running: false,
+                              progress: null,
+                              result: null,
+                              confirmChecked: false,
+                              targetIds: null,
+                            })
+                          }
                         >
-                          ⊞ Grid
+                          ⬇ Download Folder
                         </button>
                         <button
                           type="button"
-                          className={`segmented-btn ${shotViewMode === 'table' ? 'active' : ''}`}
-                          onClick={() => setShotViewMode('table')}
+                          className="btn btn-danger btn-sm"
+                          onClick={() =>
+                            setArchiveModal({
+                              mode: 'cleanup',
+                              month: 'all',
+                              branch: shotBranch,
+                              employeeId: shotEmpId,
+                              workDate: '',
+                              running: false,
+                              progress: null,
+                              result: null,
+                              confirmChecked: false,
+                              targetIds: null,
+                            })
+                          }
                         >
-                          ☰ Table
+                          🗑 Free VPS Space
                         </button>
+                        <div className="segmented-toggle">
+                          <button
+                            type="button"
+                            className={`segmented-btn ${shotViewMode === 'grid' ? 'active' : ''}`}
+                            onClick={() => setShotViewMode('grid')}
+                          >
+                            ⊞ Grid
+                          </button>
+                          <button
+                            type="button"
+                            className={`segmented-btn ${shotViewMode === 'table' ? 'active' : ''}`}
+                            onClick={() => setShotViewMode('table')}
+                          >
+                            ☰ Table
+                          </button>
+                        </div>
                       </div>
                     </div>
 
-                    <div className="toolbar" style={{ marginBottom: 14 }}>
+                    <div className="toolbar" style={{ marginBottom: 12 }}>
                       <div style={{ fontSize: 12, color: 'var(--muted)' }}>
-                        Showing {visibleScreenshots.length} capture(s)
+                        {visibleScreenshots.length} capture(s)
                         {shotBranch !== 'all' ? ` • ${shotBranch}` : ''}
                         {shotDate ? ` on ${formatDateDmy(shotDate)}` : ' across all dates'}
                       </div>
                       <div className="action-row">
-                        <DatePickerInput value={shotDate} onChange={setShotDate} width={145} />
+                        <DatePickerInput
+                          value={shotDate}
+                          onChange={(val) => applyShotFilterInstant(val, shotEmpId)}
+                          width={145}
+                        />
                         <button
                           type="button"
-                          className="btn btn-primary btn-sm"
-                          onClick={() => loadScreenshots(shotDate, shotEmpId)}
-                        >
-                          Apply
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm"
-                          onClick={() => loadScreenshots(todayIso(), shotEmpId)}
+                          className={`btn btn-sm ${shotDate === todayIso() ? 'btn-primary' : 'btn-ghost'}`}
+                          onClick={() => applyShotFilterInstant(todayIso(), shotEmpId)}
                         >
                           Today
                         </button>
                         <button
                           type="button"
-                          className="btn btn-ghost btn-sm"
-                          onClick={() => loadScreenshots(yesterdayIso(), shotEmpId)}
+                          className={`btn btn-sm ${shotDate === yesterdayIso() ? 'btn-primary' : 'btn-ghost'}`}
+                          onClick={() => applyShotFilterInstant(yesterdayIso(), shotEmpId)}
                         >
                           Yesterday
                         </button>
                         <button
                           type="button"
-                          className="btn btn-ghost btn-sm"
-                          onClick={() => loadScreenshots('', shotEmpId)}
+                          className={`btn btn-sm ${shotDate === '' ? 'btn-primary' : 'btn-ghost'}`}
+                          onClick={() => applyShotFilterInstant('', shotEmpId)}
                         >
                           All Dates
                         </button>
                       </div>
                     </div>
 
+                    {visibleScreenshots.length > 0 && (
+                      <div style={{ marginBottom: 14 }}>
+                        <PaginationBar
+                          page={safeShotPage}
+                          totalPages={totalShotPages}
+                          totalItems={visibleScreenshots.length}
+                          pageSize={shotPageSize}
+                          onPageChange={setShotPage}
+                        />
+                      </div>
+                    )}
+
                     <div className="shot-layout">
                       <div>
                         {shotViewMode === 'grid' ? (
                           <div className="shot-grid">
-                            {visibleScreenshots.map((sh) => {
+                            {pagedScreenshots.map((sh) => {
                               const thumbUrl = shotThumbs[sh.screenshot_id] || '';
                               const timeLabel = String(sh.captured_at || '').slice(11, 19) || sh.work_date;
                               const fileName = String(sh.rel_path || '').split('/').pop() || sh.rel_path;
@@ -2535,7 +2998,10 @@ export default function App() {
                                     {thumbUrl ? (
                                       <img src={thumbUrl} alt={fileName} className="shot-card-img" />
                                     ) : (
-                                      <span>Loading thumbnail...</span>
+                                      <span className="inline-loader">
+                                        <span className="spinner spinner-sm" />
+                                        <span>Loading...</span>
+                                      </span>
                                     )}
                                     <span className="shot-card-source">{sh.source || 'auto'}</span>
                                     <span className="shot-card-time">{timeLabel}</span>
@@ -2569,7 +3035,7 @@ export default function App() {
                                 </tr>
                               </thead>
                               <tbody>
-                                {visibleScreenshots.map((sh) => (
+                                {pagedScreenshots.map((sh) => (
                                   <tr
                                     key={sh.screenshot_id}
                                     className={selectedShotId === sh.screenshot_id ? 'selected-row' : ''}
@@ -2597,11 +3063,22 @@ export default function App() {
                             </table>
                           </div>
                         )}
+                        {totalShotPages > 1 && (
+                          <div style={{ marginTop: 12 }}>
+                            <PaginationBar
+                              page={safeShotPage}
+                              totalPages={totalShotPages}
+                              totalItems={visibleScreenshots.length}
+                              pageSize={shotPageSize}
+                              onPageChange={setShotPage}
+                            />
+                          </div>
+                        )}
                       </div>
 
                       <div className="shot-inspector">
                         <div className="shot-inspector-head">
-                          <div>
+                          <div style={{ minWidth: 0, flex: 1 }}>
                             <div style={{ fontWeight: 800, fontSize: 13.5 }}>
                               {selectedShot ? selectedShot.employee_name : 'Capture Inspector'}
                             </div>
@@ -2611,29 +3088,31 @@ export default function App() {
                                 : 'Select a thumbnail to inspect'}
                             </div>
                           </div>
-                          <div className="action-row">
-                            {visibleScreenshots.length > 1 && (
-                              <>
-                                <button
-                                  type="button"
-                                  className="btn btn-ghost btn-xs"
-                                  onClick={() => stepSelectedShot(-1)}
-                                >
-                                  ‹ Prev
-                                </button>
-                                <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--muted)' }}>
-                                  {selectedShotIndex >= 0 ? `${selectedShotIndex + 1} / ${visibleScreenshots.length}` : ''}
-                                </span>
-                                <button
-                                  type="button"
-                                  className="btn btn-ghost btn-xs"
-                                  onClick={() => stepSelectedShot(1)}
-                                >
-                                  Next ›
-                                </button>
-                              </>
-                            )}
-                          </div>
+                          {visibleScreenshots.length > 0 && (
+                            <div className="inspector-nav">
+                              <button
+                                type="button"
+                                className="page-btn"
+                                disabled={visibleScreenshots.length <= 1}
+                                onClick={() => stepSelectedShot(-1)}
+                              >
+                                ‹ Previous
+                              </button>
+                              <span className="inspector-counter">
+                                {selectedShotIndex >= 0
+                                  ? `${selectedShotIndex + 1} / ${visibleScreenshots.length}`
+                                  : `0 / ${visibleScreenshots.length}`}
+                              </span>
+                              <button
+                                type="button"
+                                className="page-btn"
+                                disabled={visibleScreenshots.length <= 1}
+                                onClick={() => stepSelectedShot(1)}
+                              >
+                                Next ›
+                              </button>
+                            </div>
+                          )}
                         </div>
 
                         <div className="shot-preview-box">
@@ -2649,7 +3128,14 @@ export default function App() {
                             </>
                           ) : (
                             <div style={{ color: '#94a3b8', padding: 40, textAlign: 'center' }}>
-                              {selectedShot ? 'Loading screenshot preview...' : 'Select a capture from the gallery'}
+                              {selectedShot ? (
+                                <span className="inline-loader" style={{ color: '#cbd5e1' }}>
+                                  <span className="spinner spinner-sm" />
+                                  <span>Loading screenshot preview...</span>
+                                </span>
+                              ) : (
+                                'Select a capture from the gallery'
+                              )}
                             </div>
                           )}
                         </div>
@@ -2790,8 +3276,8 @@ export default function App() {
                           <option key={name}>{name}</option>
                         ))}
                     </select>
-                    <button type="button" className="btn btn-primary btn-sm" onClick={generateTextReport}>
-                      Generate Report
+                    <button type="button" className="btn btn-primary btn-sm" onClick={generateTextReport} disabled={repLoading}>
+                      {repLoading ? 'Generating...' : 'Generate Report'}
                     </button>
                   </div>
                 </div>
@@ -2847,6 +3333,9 @@ export default function App() {
                   </button>
                 </div>
 
+                {repLoading ? (
+                  <PageLoader title="Generating Daily Summary Report..." compact />
+                ) : (
                 <textarea
                   rows={13}
                   style={{ width: '100%', fontFamily: 'Consolas, monospace', fontSize: 12 }}
@@ -2854,7 +3343,10 @@ export default function App() {
                   value={repText}
                   onChange={(e) => setRepText(e.target.value)}
                 />
+                )}
               </div>
+            </>
+          )}
             </>
           )}
         </main>
@@ -3403,6 +3895,471 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* Screenshots Archive Download & Free VPS Space Modal */}
+      {archiveModal && (() => {
+        const monthCounts = new Map();
+        for (const sh of allScreenshots) {
+          const ym = String(sh.work_date || '').slice(0, 7);
+          if (!/^\d{4}-\d{2}$/.test(ym)) continue;
+          const prev = monthCounts.get(ym) || { month: ym, count: 0, bytes: 0 };
+          prev.count += 1;
+          prev.bytes += Number(sh.file_size || 0);
+          monthCounts.set(ym, prev);
+        }
+        const availableMonths = Array.from(monthCounts.values()).sort((a, b) =>
+          b.month.localeCompare(a.month)
+        );
+        const modalBranchEmployees =
+          archiveModal.branch === 'all'
+            ? employees
+            : employees.filter((e) => (e.branch || 'Ahmedabad') === archiveModal.branch);
+        const targetIdSet = Array.isArray(archiveModal.targetIds)
+          ? new Set(archiveModal.targetIds)
+          : null;
+
+        const matchedShots = allScreenshots.filter((sh) => {
+          if (targetIdSet) return targetIdSet.has(sh.screenshot_id);
+          if (archiveModal.workDate) {
+            if (sh.work_date !== archiveModal.workDate) return false;
+          } else if (archiveModal.month && archiveModal.month !== 'all') {
+            if (!String(sh.work_date || '').startsWith(`${archiveModal.month}-`)) return false;
+          }
+          if (archiveModal.employeeId) {
+            if (sh.employee_id !== archiveModal.employeeId) return false;
+          } else if (archiveModal.branch && archiveModal.branch !== 'all') {
+            if ((empBranchMap.get(sh.employee_id) || 'Ahmedabad') !== archiveModal.branch) return false;
+          }
+          return true;
+        });
+
+        const matchedBytes = matchedShots.reduce((acc, s) => acc + Number(s.file_size || 0), 0);
+        const matchedEmpCount = new Set(matchedShots.map((s) => s.employee_id)).size;
+
+        return (
+          <div className="modal-backdrop">
+            <div className="modal-card" style={{ maxWidth: 640 }}>
+              <div className="modal-head">
+                <div>
+                  <h3 className="card-title">
+                    {archiveModal.mode === 'download'
+                      ? 'Download Screenshots Archive Folder'
+                      : 'Free VPS Disk Space'}
+                  </h3>
+                  <div className="card-sub">
+                    {archiveModal.mode === 'download'
+                      ? 'Saves all matching screenshots organized into Employee → Date (DD-MM-YYYY) folders.'
+                      : 'Permanently delete downloaded/old screenshots from the VPS disk and database.'}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-xs"
+                  disabled={archiveModal.running}
+                  onClick={() => setArchiveModal(null)}
+                >
+                  ✕
+                </button>
+              </div>
+
+              <div className="segmented-toggle" style={{ marginBottom: 14, width: 'fit-content' }}>
+                <button
+                  type="button"
+                  disabled={archiveModal.running}
+                  className={`segmented-btn ${archiveModal.mode === 'download' ? 'active' : ''}`}
+                  onClick={() =>
+                    setArchiveModal((m) => ({
+                      ...m,
+                      mode: 'download',
+                      targetIds: null,
+                      confirmChecked: false,
+                    }))
+                  }
+                >
+                  ⬇ Download Folder
+                </button>
+                <button
+                  type="button"
+                  disabled={archiveModal.running}
+                  className={`segmented-btn ${archiveModal.mode === 'cleanup' ? 'active' : ''}`}
+                  onClick={() =>
+                    setArchiveModal((m) => ({
+                      ...m,
+                      mode: 'cleanup',
+                      confirmChecked: false,
+                    }))
+                  }
+                >
+                  🗑 Free VPS Space
+                </button>
+              </div>
+
+              {targetIdSet ? (
+                <div
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: 10,
+                    background: 'var(--primary-soft)',
+                    border: '1px solid #bfdbfe',
+                    marginBottom: 14,
+                    fontSize: 12.5,
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 10,
+                  }}
+                >
+                  <span>
+                    Scoped strictly to the <b>{matchedShots.length}</b> screenshot(s) you just downloaded safely to disk.
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-xs"
+                    onClick={() => setArchiveModal((m) => ({ ...m, targetIds: null }))}
+                  >
+                    Use Filter Instead
+                  </button>
+                </div>
+              ) : (
+                <div className="form-grid" style={{ marginBottom: 14 }}>
+                  <div className="field">
+                    <label>Month</label>
+                    <select
+                      disabled={archiveModal.running}
+                      value={archiveModal.month}
+                      onChange={(e) =>
+                        setArchiveModal((m) => ({
+                          ...m,
+                          month: e.target.value,
+                          workDate: '',
+                          result: null,
+                        }))
+                      }
+                    >
+                      <option value="all">All Months ({allScreenshots.length} shots)</option>
+                      {availableMonths.map((mo) => (
+                        <option key={mo.month} value={mo.month}>
+                          {formatMonthLabel(mo.month)} — {mo.count} shots
+                          {mo.bytes > 0 ? ` (${formatBytes(mo.bytes)})` : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label>Specific Date (Optional)</label>
+                    <DatePickerInput
+                      value={archiveModal.workDate}
+                      onChange={(val) =>
+                        setArchiveModal((m) => ({
+                          ...m,
+                          workDate: val,
+                          result: null,
+                        }))
+                      }
+                      width="100%"
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Branch</label>
+                    <select
+                      disabled={archiveModal.running}
+                      value={archiveModal.branch}
+                      onChange={(e) => {
+                        const nextB = e.target.value;
+                        setArchiveModal((m) => {
+                          const keepEmp =
+                            !m.employeeId ||
+                            nextB === 'all' ||
+                            (empBranchMap.get(m.employeeId) || 'Ahmedabad') === nextB;
+                          return {
+                            ...m,
+                            branch: nextB,
+                            employeeId: keepEmp ? m.employeeId : '',
+                            result: null,
+                          };
+                        });
+                      }}
+                    >
+                      <option value="all">All Branches</option>
+                      {BRANCHES.map((b) => (
+                        <option key={b} value={b}>
+                          {b}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label>Employee</label>
+                    <select
+                      disabled={archiveModal.running}
+                      value={archiveModal.employeeId}
+                      onChange={(e) =>
+                        setArchiveModal((m) => ({
+                          ...m,
+                          employeeId: e.target.value,
+                          result: null,
+                        }))
+                      }
+                    >
+                      <option value="">All Employees</option>
+                      {[...modalBranchEmployees]
+                        .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')))
+                        .map((emp) => (
+                          <option key={emp.employee_id} value={emp.employee_id}>
+                            {emp.name}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                </div>
+              )}
+
+              <div
+                style={{
+                  background: '#f8fafc',
+                  border: '1px solid var(--border)',
+                  borderRadius: 10,
+                  padding: '12px 14px',
+                  marginBottom: 14,
+                  fontSize: 12.5,
+                }}
+              >
+                <div style={{ fontWeight: 700, marginBottom: 4 }}>
+                  Matched: {matchedShots.length} screenshot(s) • {matchedEmpCount} employee(s) •{' '}
+                  {matchedBytes > 0 ? formatBytes(matchedBytes) : 'Size calculated on delete'}
+                </div>
+                {archiveModal.mode === 'download' ? (
+                  <div style={{ color: 'var(--muted)', fontSize: 12 }}>
+                    Folder structure created inside your chosen folder:{' '}
+                    <code>&lt;Chosen Folder&gt;\Employee Name\DD-MM-YYYY\screenshot.jpg</code>
+                  </div>
+                ) : (
+                  <div style={{ color: '#991b1b', fontSize: 12 }}>
+                    This permanently deletes these {matchedShots.length} screenshot(s) from the VPS disk and MongoDB so
+                    space is freed for upcoming months.
+                  </div>
+                )}
+              </div>
+
+              {archiveModal.running && archiveModal.progress && (
+                <div style={{ marginBottom: 14 }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      fontSize: 12,
+                      fontWeight: 700,
+                      marginBottom: 6,
+                    }}
+                  >
+                    <span>
+                      Downloading {archiveModal.progress.done} / {archiveModal.progress.total}...
+                    </span>
+                    <span>{formatBytes(archiveModal.progress.downloadedBytes)}</span>
+                  </div>
+                  <div
+                    style={{
+                      height: 8,
+                      borderRadius: 999,
+                      background: '#e2e8f0',
+                      overflow: 'hidden',
+                    }}
+                  >
+                    <div
+                      style={{
+                        height: '100%',
+                        width: `${Math.round(
+                          (archiveModal.progress.done / Math.max(1, archiveModal.progress.total)) * 100
+                        )}%`,
+                        background: 'var(--primary)',
+                        transition: 'width 0.15s ease',
+                      }}
+                    />
+                  </div>
+                  <div
+                    style={{
+                      fontSize: 11,
+                      color: 'var(--muted)',
+                      marginTop: 5,
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                    }}
+                  >
+                    {archiveModal.progress.currentLabel}
+                  </div>
+                </div>
+              )}
+
+              {archiveModal.result && archiveModal.mode === 'download' && (
+                <div
+                  style={{
+                    padding: '12px 14px',
+                    borderRadius: 10,
+                    background: archiveModal.result.failed === 0 ? '#f0fdf4' : '#fffbeb',
+                    border: `1px solid ${archiveModal.result.failed === 0 ? '#bbf7d0' : '#fde68a'}`,
+                    marginBottom: 14,
+                    fontSize: 12.5,
+                  }}
+                >
+                  <div style={{ fontWeight: 700, marginBottom: 4 }}>
+                    Downloaded {archiveModal.result.downloaded} / {archiveModal.result.total} screenshot(s) (
+                    {formatBytes(archiveModal.result.downloadedBytes)})
+                    {archiveModal.result.failed > 0 ? ` • ${archiveModal.result.failed} failed` : ''}
+                  </div>
+                  <div style={{ fontSize: 11.5, color: 'var(--muted)', wordBreak: 'break-all', marginBottom: 10 }}>
+                    Saved in: {archiveModal.result.targetDir}
+                  </div>
+                  <div className="action-row">
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => api.openPath(archiveModal.result.targetDir)}
+                    >
+                      Open Folder
+                    </button>
+                    {archiveModal.result.failed === 0 && archiveModal.result.downloaded > 0 && (
+                      <button
+                        type="button"
+                        className="btn btn-danger btn-sm"
+                        onClick={() =>
+                          setArchiveModal((m) => ({
+                            ...m,
+                            mode: 'cleanup',
+                            targetIds: archiveModal.result.succeededIds,
+                            confirmChecked: false,
+                          }))
+                        }
+                      >
+                        🗑 Delete These {archiveModal.result.downloaded} Downloaded File(s) from VPS
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {archiveModal.mode === 'cleanup' && (
+                <label className="toggle-line" style={{ marginBottom: 14 }}>
+                  <span style={{ fontSize: 12.5 }}>
+                    I confirm these screenshots are downloaded/backed up and want to delete them permanently from the VPS.
+                  </span>
+                  <input
+                    type="checkbox"
+                    style={{ width: 17, height: 17 }}
+                    checked={Boolean(archiveModal.confirmChecked)}
+                    disabled={archiveModal.running}
+                    onChange={(e) => setArchiveModal((m) => ({ ...m, confirmChecked: e.target.checked }))}
+                  />
+                </label>
+              )}
+
+              <div className="toolbar" style={{ justifyContent: 'flex-end' }}>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  disabled={archiveModal.running}
+                  onClick={() => setArchiveModal(null)}
+                >
+                  Close
+                </button>
+                {archiveModal.mode === 'download' ? (
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    disabled={archiveModal.running || matchedShots.length === 0}
+                    onClick={async () => {
+                      try {
+                        const targetDir = await api.chooseScreenshotArchiveDir();
+                        if (!targetDir) return;
+                        setArchiveModal((m) => ({
+                          ...m,
+                          running: true,
+                          result: null,
+                          progress: {
+                            done: 0,
+                            total: matchedShots.length,
+                            downloadedBytes: 0,
+                            currentLabel: 'Starting download...',
+                          },
+                        }));
+                        const res = await api.downloadScreenshotsFolder({
+                          targetDir,
+                          screenshots: matchedShots,
+                        });
+                        setArchiveModal((m) => (m ? { ...m, running: false, result: res } : m));
+                        showToast(
+                          res.failed === 0
+                            ? `Downloaded ${res.downloaded} screenshot(s) cleanly`
+                            : `Downloaded ${res.downloaded}, failed ${res.failed}`,
+                          res.failed > 0
+                        );
+                      } catch (err) {
+                        setArchiveModal((m) => (m ? { ...m, running: false } : m));
+                        showToast(err?.message || 'Archive download failed', true);
+                      }
+                    }}
+                  >
+                    {archiveModal.running
+                      ? 'Downloading...'
+                      : `📁 Choose Folder & Download (${matchedShots.length})`}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    disabled={
+                      archiveModal.running || matchedShots.length === 0 || !archiveModal.confirmChecked
+                    }
+                    onClick={async () => {
+                      try {
+                        setArchiveModal((m) => ({ ...m, running: true }));
+                        const payload = targetIdSet
+                          ? { screenshot_ids: archiveModal.targetIds }
+                          : {
+                              month:
+                                !archiveModal.workDate && archiveModal.month !== 'all'
+                                  ? archiveModal.month
+                                  : null,
+                              work_date: archiveModal.workDate || null,
+                              employee_id: archiveModal.employeeId || null,
+                              branch:
+                                !archiveModal.employeeId && archiveModal.branch !== 'all'
+                                  ? archiveModal.branch
+                                  : null,
+                              delete_all:
+                                !archiveModal.workDate &&
+                                archiveModal.month === 'all' &&
+                                !archiveModal.employeeId &&
+                                archiveModal.branch === 'all',
+                            };
+                        const delRes = await api.bulkDeleteScreenshots({
+                          ...payload,
+                          fallbackIds: matchedShots.map((s) => s.screenshot_id),
+                        });
+                        setArchiveModal(null);
+                        setSelectedShotId('');
+                        await Promise.all([refreshAll(), loadScreenshots(shotDate, shotEmpId)]);
+                        showToast(
+                          `Deleted ${delRes.deleted_count} screenshot(s) from VPS${
+                            delRes.freed_bytes > 0 ? ` — freed ${formatBytes(delRes.freed_bytes)}` : ''
+                          }`
+                        );
+                      } catch (err) {
+                        setArchiveModal((m) => (m ? { ...m, running: false } : m));
+                        showToast(err?.message || 'Failed to delete screenshots from VPS', true);
+                      }
+                    }}
+                  >
+                    {archiveModal.running
+                      ? 'Deleting...'
+                      : `🗑 Delete ${matchedShots.length} Screenshot(s) from VPS`}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Change Admin Password Modal */}
       {pwModalOpen && (

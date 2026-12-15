@@ -171,6 +171,32 @@ export function createAdminRouter(service) {
   );
 
   router.get(
+    '/screenshots/storage-stats',
+    requireAdmin,
+    asyncHandler(async (_req, res) => {
+      res.json(await service.getScreenshotStorageStats());
+    })
+  );
+
+  router.post(
+    '/screenshots/bulk-delete',
+    requireAdmin,
+    asyncHandler(async (req, res) => {
+      const body = req.body || {};
+      res.json(
+        await service.bulkDeleteScreenshots({
+          screenshotIds: body.screenshot_ids || null,
+          month: body.month || null,
+          workDate: body.work_date || null,
+          employeeId: body.employee_id || null,
+          branch: body.branch || null,
+          deleteAll: Boolean(body.delete_all),
+        })
+      );
+    })
+  );
+
+  router.get(
     '/screenshots/:screenshotId/image',
     requireAdmin,
     asyncHandler(async (req, res) => {
