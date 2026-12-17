@@ -2546,7 +2546,7 @@ export default function App() {
 
               <div className="toolbar">
                 <div className="card-sub">
-                  During Lunch Break ({policy.lunch_start_time || '13:30'}–{policy.lunch_end_time || '14:30'}), system idle or close does not add Idle time. When an employee goes Idle, the app auto-checks CPU &amp; NVIDIA GPU load: if &gt;= {policy.render_cpu_threshold || 60}%, it logs Render Time instead of Idle.
+                  During Lunch Break ({policy.lunch_start_time || '13:30'}–{policy.lunch_end_time || '14:30'}), system idle or close does not add Idle time. When an employee goes Idle, the app auto-checks CPU &amp; NVIDIA GPU load: if &gt;= {policy.render_cpu_threshold || 60}%, it logs Render Time instead of Idle. Studio day resets at Shift Start Time ({policy.shift_start_time || '09:30'}); overnight idle hours ({policy.shift_cutoff_time || '19:00'}–{policy.shift_start_time || '09:30'}) stay in Off-Shift/Standby unless an active render is running, and active renders hold rollover until completion.
                   {employees.some((e) => Boolean(e.policy_override)) && (
                     <span style={{ color: 'var(--warning)', fontWeight: 700, marginLeft: 8 }}>
                       ({employees.filter((e) => Boolean(e.policy_override)).length} employee(s) using custom override)

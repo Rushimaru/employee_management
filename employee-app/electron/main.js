@@ -19,14 +19,16 @@ const {
 const {
   formatDurationHms,
   getStudioTimeZone,
+  getStudioWorkDate,
   getTrustedClockOffsetMs,
   getTrustedParts,
   isClockAnchored,
+  isInOvernightWindow,
   nowIsoSeconds,
+  parseTimeMinutes,
   sanitizeUsername,
   setTrustedClockAnchor,
   setTrustedFloorMs,
-  todayDateStr,
 } = require('./constants');
 const { getDeviceIdentity } = require('./deviceId');
 const { exportUserExcel } = require(
@@ -46,7 +48,10 @@ let activeProject = '';
 let activityTimer = null;
 let syncTimer = null;
 let pendingPollTimer = null;
-let activeSyncPromise = null;
+let activeMetaSyncPromise = null;
+let activeShotSyncPromise = null;
+let metaSyncRequested = false;
+let metaTrackerOverride = null;
 let onlineState = true;
 let lastSyncAt = '';
 let lastCaptureHrNs = null;
@@ -56,6 +61,7 @@ let captureInFlight = false;
 let currentSession = null;
 let dailyActivity = null;
 let currentTrackerState = 'Idle';
+let awaitingNewDayActivity = false;
 let tickPersistCounter = 0;
 let sessionStartHrNs = null;
 let sessionClockCalibrated = false;
@@ -138,17 +144,6 @@ function isAutoRenderActive(policy) {
   return cpuRendering || gpuRendering;
 }
 
-function parseTimeMinutes(hhmm) {
-  const m = String(hhmm || '').trim().match(/^(\d{1,2}):(\d{2})$/);
-  if (!m) return null;
-  const h = Number(m[1]);
-  const min = Number(m[2]);
-  if (!Number.isInteger(h) || !Number.isInteger(min) || h < 0 || h > 23 || min < 0 || min > 59) {
-    return null;
-  }
-  return h * 60 + min;
-}
-
 function isNowInLunchWindow(policy) {
   const startM = parseTimeMinutes(policy?.lunch_start_time || '13:30');
   const endM = parseTimeMinutes(policy?.lunch_end_time || '14:30');
@@ -176,7 +171,7 @@ function applyTrustedServerTime(serverMs, serverTz = '') {
     const elapsedSinceStartMs = Math.max(0, Number(process.hrtime.bigint() - sessionStartHrNs) / 1e6);
     const trueStartMs = Math.round(num - elapsedSinceStartMs);
     const trueLoginAt = nowIsoSeconds(trueStartMs);
-    const trueWorkDate = todayDateStr(trueStartMs);
+    const trueWorkDate = getStudioWorkDate(trueStartMs, store?.getCachedPolicy?.().shift_start_time);
 
     if (currentSession.work_date !== trueWorkDate || currentSession.login_at !== trueLoginAt) {
       const profile = store.loadProfile();
@@ -346,6 +341,10 @@ function getSnapshot() {
     auto_start_enabled: Boolean(app.getLoginItemSettings().openAtLogin),
     trusted_clock_offset_ms: getTrustedClockOffsetMs(),
     studio_timezone: getStudioTimeZone(),
+    studio_work_date:
+      currentSession?.work_date ||
+      dailyActivity?.work_date ||
+      getStudioWorkDate(getTrustedNowMs(), policy.shift_start_time),
     clock_tampered: Math.abs(getTrustedClockOffsetMs()) > 120000,
   };
 }
@@ -371,15 +370,17 @@ function updateTrayTooltip() {
   tray.setToolTip(`TRIPOLY — ${profile.name} | ${currentTrackerState}${cpuInfo} | Active ${actLbl} / Render ${rndLbl} / Idle ${idleLbl}`);
 }
 
-function ensureSessionStarted() {
+function ensureSessionStarted(overrideWorkDate = null) {
   const profile = store.loadProfile();
   if (profile.approval_status !== 'approved' || !profile.employee_id) return;
   if (currentSession) return;
 
+  awaitingNewDayActivity = false;
   store.recoverUnclosedSessions(profile.employee_id);
-  const today = todayDateStr();
+  const policy = store.getCachedPolicy();
+  const studioDate = overrideWorkDate || getStudioWorkDate(getTrustedNowMs(), policy.shift_start_time);
   const now = nowIsoSeconds();
-  dailyActivity = store.getActivityDaily(profile.employee_id, today);
+  dailyActivity = store.getActivityDaily(profile.employee_id, studioDate);
   sessionStartHrNs = process.hrtime.bigint();
   sessionClockCalibrated = isClockAnchored();
 
@@ -387,7 +388,7 @@ function ensureSessionStarted() {
     session_id: crypto.randomUUID(),
     employee_id: profile.employee_id,
     employee_name: profile.name,
-    work_date: today,
+    work_date: studioDate,
     pc_id: identity.pc_id,
     ip: identity.primary_ip,
     login_at: now,
@@ -399,6 +400,7 @@ function ensureSessionStarted() {
     render_seconds: 0,
   };
   store.upsertSession(currentSession, { enqueueSync: false, persist: true });
+  runMetadataSync().catch(() => {});
 }
 
 async function encodeCompactScreenshot(nativeImg) {
@@ -447,7 +449,13 @@ async function captureScheduledScreenshot(policy) {
       (policy.screenshot_interval_minutes ? Number(policy.screenshot_interval_minutes) * 60 : 0)
   );
   if (intervalSec <= 0) return;
-  if (currentTrackerState === 'Lunch Break') return;
+  if (
+    currentTrackerState === 'Lunch Break' ||
+    currentTrackerState === 'Off-Shift' ||
+    currentTrackerState === 'Standby'
+  ) {
+    return;
+  }
   if (policy.pause_screenshots_when_idle && currentTrackerState === 'Idle') return;
 
   const nowHrNs = process.hrtime.bigint();
@@ -484,7 +492,9 @@ async function captureScheduledScreenshot(policy) {
       screenshot_id: crypto.randomUUID(),
       employee_id: profile.employee_id,
       employee_name: profile.name,
-      work_date: todayDateStr(),
+      work_date:
+        currentSession?.work_date ||
+        getStudioWorkDate(getTrustedNowMs(), policy.shift_start_time),
       project: activeProject,
       source: 'auto',
       local_path: filePath,
@@ -497,7 +507,7 @@ async function captureScheduledScreenshot(policy) {
     lastCaptureHrNs = nowHrNs;
     lastCaptureLabel = nowIsoSeconds().slice(11, 16);
     broadcastState();
-    runSyncCycle().catch(() => {});
+    runScreenshotSync().catch(() => {});
   } catch {
     // Screen capture may fail while locked
   } finally {
@@ -506,6 +516,7 @@ async function captureScheduledScreenshot(policy) {
 }
 
 function startActivityTracker() {
+  awaitingNewDayActivity = false;
   ensureSessionStarted();
   if (activityTimer) clearInterval(activityTimer);
   lastCaptureHrNs = process.hrtime.bigint();
@@ -513,16 +524,7 @@ function startActivityTracker() {
   activityTimer = setInterval(() => {
     try {
       const profile = store.loadProfile();
-      if (profile.approval_status !== 'approved' || !currentSession) return;
-
-      const today = todayDateStr();
-      if (currentSession.work_date !== today) {
-        currentSession.logout_at = nowIsoSeconds();
-        currentSession.logout_reason = 'day_rollover';
-        store.upsertSession(currentSession, { enqueueSync: true, persist: true });
-        currentSession = null;
-        ensureSessionStarted();
-      }
+      if (profile.approval_status !== 'approved' || !profile.employee_id) return;
 
       const policy = store.getCachedPolicy();
       sampleSystemCpuPct();
@@ -530,9 +532,6 @@ function startActivityTracker() {
       const threshold = Math.max(5, Number(policy.idle_threshold_seconds || 60));
       const idleSec = powerMonitor.getSystemIdleTime();
       const isIdle = idleSec >= threshold;
-      const inLunch = isNowInLunchWindow(policy);
-      const now = nowIsoSeconds();
-      currentSession.last_seen_at = now;
 
       if (!isIdle) {
         gpuSamples = [];
@@ -542,13 +541,68 @@ function startActivityTracker() {
         sampleNvidiaGpuPctAsync();
       }
 
-      if (isIdle && isAutoRenderActive(policy)) {
+      const autoRendering = isIdle && isAutoRenderActive(policy);
+      const studioToday = getStudioWorkDate(getTrustedNowMs(), policy.shift_start_time);
+
+      // Waiting for morning activity after a studio-day rollover while workstation sat idle
+      if (awaitingNewDayActivity || !currentSession) {
+        if (!isIdle || autoRendering) {
+          ensureSessionStarted(studioToday);
+        } else {
+          currentTrackerState = 'Standby';
+          if (!dailyActivity || dailyActivity.work_date !== studioToday) {
+            dailyActivity = store.getActivityDaily(profile.employee_id, studioToday);
+          }
+          updateTrayTooltip();
+          broadcastState();
+          return;
+        }
+      }
+
+      if (currentSession.work_date !== studioToday) {
+        // Defer rollover across shift start while an overnight render is actively running
+        if (!autoRendering) {
+          currentSession.logout_at = nowIsoSeconds();
+          currentSession.last_seen_at = currentSession.logout_at;
+          currentSession.logout_reason = 'day_rollover';
+          store.upsertSession(currentSession, { enqueueSync: true, persist: false });
+          if (dailyActivity) {
+            store.upsertActivityDaily(dailyActivity, { enqueueSync: true, persist: true });
+          } else {
+            store.persistNow();
+          }
+          currentSession = null;
+          sessionStartHrNs = null;
+          sessionClockCalibrated = false;
+
+          if (isIdle) {
+            awaitingNewDayActivity = true;
+            dailyActivity = store.getActivityDaily(profile.employee_id, studioToday);
+            currentTrackerState = 'Standby';
+            updateTrayTooltip();
+            broadcastState();
+            runMetadataSync().catch(() => {});
+            return;
+          }
+          ensureSessionStarted(studioToday);
+        }
+      }
+
+      const inLunch = isNowInLunchWindow(policy);
+      const inOvernight = isInOvernightWindow(policy);
+      const now = nowIsoSeconds();
+      currentSession.last_seen_at = now;
+
+      if (autoRendering) {
         // Employee went idle while CPU/GPU render is active -> count strictly as Render Time (not Active Time)
         currentTrackerState = 'Rendering';
         currentSession.render_seconds = (currentSession.render_seconds || 0) + 1;
         dailyActivity.render_seconds = (dailyActivity.render_seconds || 0) + 1;
       } else if (isIdle && inLunch) {
         currentTrackerState = 'Lunch Break';
+      } else if (isIdle && inOvernight) {
+        // Outside shift hours overnight: do not log idle hours or idle captures unless rendering
+        currentTrackerState = 'Off-Shift';
       } else if (isIdle) {
         currentTrackerState = 'Idle';
         currentSession.idle_seconds += 1;
@@ -606,28 +660,33 @@ function markLastSyncTimeNow() {
   lastSyncAt = `${String(h12).padStart(2, '0')}:${tp.minute}:${tp.second} ${ap}`;
 }
 
-async function runSyncCycle({ timeoutMs = 25000, trackerStateOverride = null } = {}) {
+async function runMetadataSync({ timeoutMs = 10000, trackerStateOverride = null } = {}) {
   const profile = store.loadProfile();
-  if (profile.approval_status !== 'approved' || !profile.device_token) return;
-  if (activeSyncPromise) return activeSyncPromise;
+  if (profile.approval_status !== 'approved' || !profile.device_token) return false;
+  if (trackerStateOverride) {
+    metaTrackerOverride = trackerStateOverride;
+  }
+  if (activeMetaSyncPromise) {
+    metaSyncRequested = true;
+    return activeMetaSyncPromise;
+  }
 
-  activeSyncPromise = (async () => {
-    const isQuickClose = timeoutMs <= 3000;
-    const maxLoops = isQuickClose ? 1 : 12;
+  metaSyncRequested = false;
+  activeMetaSyncPromise = (async () => {
+    let lastSucceeded = false;
     try {
-      const syncTrackerState = trackerStateOverride || currentTrackerState;
-      let syncAborted = false;
-
-      for (let loopIdx = 0; loopIdx < maxLoops; loopIdx += 1) {
+      for (let loopIdx = 0; loopIdx < 12; loopIdx += 1) {
+        metaSyncRequested = false;
         const curProfile = store.loadProfile();
         if (curProfile.approval_status !== 'approved' || !curProfile.device_token) break;
 
+        const syncTrackerState = metaTrackerOverride || currentTrackerState;
         const syncTimestamp = nowIsoSeconds();
         const batch = store.getQueuedBatch({
-          maxSessions: 20,
-          maxActivity: 15,
-          maxRecords: 15,
-          maxScreenshots: isQuickClose ? 0 : 5,
+          maxSessions: 50,
+          maxActivity: 50,
+          maxRecords: 50,
+          maxScreenshots: 0,
         });
 
         const liveSession = currentSession ? { ...currentSession } : null;
@@ -676,37 +735,16 @@ async function runSyncCycle({ timeoutMs = 25000, trackerStateOverride = null } =
             serverStates: resp.work_record_delete_states || [],
           });
           onlineState = true;
+          lastSucceeded = true;
           markLastSyncTimeNow();
         }
 
-        for (const shot of batch.screenshots) {
-          try {
-            await uploadScreenshotFile(shot, curProfile.device_token, isQuickClose ? 1500 : 25000);
-            store.markScreenshotUploaded(shot.screenshot_id);
-            onlineState = true;
-            markLastSyncTimeNow();
-          } catch (shotErr) {
-            const msg = String(shotErr?.message || '');
-            if (msg.includes('Invalid device token') || msg.includes('Device access is')) {
-              store.saveProfile({ approval_status: 'disabled', device_token: '' });
-              syncAborted = true;
-              break;
-            }
-            if (shotErr?.permanent) {
-              store.markScreenshotDropped(shot.screenshot_id, msg);
-              continue;
-            }
-            onlineState = false;
-            syncAborted = true;
-            break;
-          }
-        }
-
-        if (syncAborted || store.getPendingQueueCount() === 0) {
+        if (!metaSyncRequested && store.getPendingMetadataCount() === 0) {
           break;
         }
       }
     } catch (err) {
+      lastSucceeded = false;
       const msg = String(err?.message || '');
       if (msg.includes('Invalid device token') || msg.includes('Device access is')) {
         store.saveProfile({ approval_status: 'disabled', device_token: '' });
@@ -722,12 +760,85 @@ async function runSyncCycle({ timeoutMs = 25000, trackerStateOverride = null } =
         }
       }
     } finally {
-      activeSyncPromise = null;
+      activeMetaSyncPromise = null;
+      metaSyncRequested = false;
+      metaTrackerOverride = null;
+      broadcastState();
+    }
+    return lastSucceeded;
+  })();
+
+  return activeMetaSyncPromise;
+}
+
+async function runScreenshotSync({ timeoutMs = 25000 } = {}) {
+  const profile = store.loadProfile();
+  if (profile.approval_status !== 'approved' || !profile.device_token) return;
+  if (activeShotSyncPromise) return activeShotSyncPromise;
+
+  activeShotSyncPromise = (async () => {
+    try {
+      for (let loopIdx = 0; loopIdx < 12; loopIdx += 1) {
+        const curProfile = store.loadProfile();
+        if (curProfile.approval_status !== 'approved' || !curProfile.device_token) break;
+
+        const batch = store.getQueuedBatch({
+          maxSessions: 0,
+          maxActivity: 0,
+          maxRecords: 0,
+          maxScreenshots: 5,
+        });
+        if (!batch.screenshots.length) break;
+
+        let syncAborted = false;
+        for (const shot of batch.screenshots) {
+          try {
+            await uploadScreenshotFile(shot, curProfile.device_token, timeoutMs);
+            store.markScreenshotUploaded(shot.screenshot_id);
+            onlineState = true;
+            markLastSyncTimeNow();
+            broadcastState();
+          } catch (shotErr) {
+            const msg = String(shotErr?.message || '');
+            if (msg.includes('Invalid device token') || msg.includes('Device access is')) {
+              store.saveProfile({ approval_status: 'disabled', device_token: '' });
+              syncAborted = true;
+              break;
+            }
+            if (shotErr?.permanent) {
+              store.markScreenshotDropped(shot.screenshot_id, msg);
+              broadcastState();
+              continue;
+            }
+            onlineState = false;
+            syncAborted = true;
+            break;
+          }
+        }
+
+        if (syncAborted || store.getPendingScreenshotCount() === 0) {
+          break;
+        }
+      }
+    } finally {
+      activeShotSyncPromise = null;
       broadcastState();
     }
   })();
 
-  return activeSyncPromise;
+  return activeShotSyncPromise;
+}
+
+async function runSyncCycle({ timeoutMs = 25000, trackerStateOverride = null } = {}) {
+  const isQuickClose = timeoutMs <= 3000;
+  const metaPromise = runMetadataSync({
+    timeoutMs: Math.min(timeoutMs, 10000),
+    trackerStateOverride,
+  });
+  if (!isQuickClose) {
+    runScreenshotSync({ timeoutMs }).catch(() => {});
+  }
+  return metaPromise;
 }
 
 async function checkEnrollmentStatusRemote() {
@@ -799,6 +910,7 @@ async function closeSessionAndFlush(reason) {
     clearInterval(syncTimer);
     syncTimer = null;
   }
+  awaitingNewDayActivity = false;
   if (currentSession) {
     currentSession.logout_at = nowIsoSeconds();
     currentSession.last_seen_at = currentSession.logout_at;
@@ -809,7 +921,7 @@ async function closeSessionAndFlush(reason) {
     } else {
       store.persistNow();
     }
-    await runSyncCycle({ timeoutMs: 1500, trackerStateOverride: 'Offline' }).catch(() => {});
+    await runMetadataSync({ timeoutMs: 2000, trackerStateOverride: 'Offline' }).catch(() => {});
     currentSession = null;
     sessionStartHrNs = null;
     sessionClockCalibrated = false;
@@ -945,7 +1057,7 @@ function registerIpcHandlers() {
     activeProject = String(project || '').trim();
   });
 
-  ipcMain.handle('employee:save-work-record', (_e, record) => {
+  ipcMain.handle('employee:save-work-record', async (_e, record) => {
     const profile = store.loadProfile();
     const projectsList = Array.isArray(record.projects)
       ? record.projects.map((p) => String(p).trim()).filter(Boolean)
@@ -965,8 +1077,11 @@ function registerIpcHandlers() {
       },
       { enqueueSync: true }
     );
-    runSyncCycle().catch(() => {});
-    return { saved, snapshot: getSnapshot() };
+    const synced = await Promise.race([
+      runMetadataSync({ timeoutMs: 5000 }).catch(() => false),
+      new Promise((resolve) => setTimeout(() => resolve(false), 1500)),
+    ]);
+    return { saved, synced: Boolean(synced), snapshot: getSnapshot() };
   });
 
   ipcMain.handle('employee:load-work-record', (_e, workDate, recordId = null) => {
@@ -974,16 +1089,20 @@ function registerIpcHandlers() {
     return store.getWorkRecord(profile.employee_id, workDate, recordId);
   });
 
-  ipcMain.handle('employee:request-delete-work-record', (_e, recordId) => {
+  ipcMain.handle('employee:request-delete-work-record', async (_e, recordId) => {
     const profile = store.loadProfile();
     if (!profile.employee_id || !recordId) {
       return { ok: false, snapshot: getSnapshot() };
     }
     const updated = store.requestDeleteWorkRecord(profile.employee_id, String(recordId));
+    let synced = false;
     if (updated) {
-      runSyncCycle().catch(() => {});
+      synced = await Promise.race([
+        runMetadataSync({ timeoutMs: 5000 }).catch(() => false),
+        new Promise((resolve) => setTimeout(() => resolve(false), 1500)),
+      ]);
     }
-    return { ok: Boolean(updated), snapshot: getSnapshot() };
+    return { ok: Boolean(updated), synced: Boolean(synced), snapshot: getSnapshot() };
   });
 
   ipcMain.handle('employee:upload-manual-screenshots', async (_e, { work_date, project }) => {
@@ -1024,12 +1143,16 @@ function registerIpcHandlers() {
       );
       savedCount += 1;
     }
-    runSyncCycle().catch(() => {});
+    runScreenshotSync().catch(() => {});
     return { count: savedCount, snapshot: getSnapshot() };
   });
 
   ipcMain.handle('employee:sync-now', async () => {
-    await runSyncCycle();
+    await runMetadataSync({ timeoutMs: 8000 });
+    await Promise.race([
+      runScreenshotSync().catch(() => {}),
+      new Promise((resolve) => setTimeout(resolve, 3000)),
+    ]);
     return getSnapshot();
   });
 

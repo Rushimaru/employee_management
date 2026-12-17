@@ -519,7 +519,7 @@ export default function App() {
       system_out: preservedTiming.system_out || '',
       lunch_time: lunchWindowLabel,
       break_hours: 1,
-      work_hours: cleanStartDate === todayIso() ? activeHours : null,
+      work_hours: cleanStartDate === todayDateKey ? activeHours : null,
       status,
       task: task.trim(),
       remarks: remarks.trim(),
@@ -527,13 +527,17 @@ export default function App() {
     setSnap(res.snapshot);
     showToast(
       editingRecordId
-        ? `Updated entry for ${formatDateDmy(cleanStartDate)}`
-        : `Saved project entry for ${formatDateDmy(cleanStartDate)} and queued for sync`
+        ? res?.synced
+          ? `Updated entry for ${formatDateDmy(cleanStartDate)} — synced`
+          : `Updated entry for ${formatDateDmy(cleanStartDate)} (offline — queued)`
+        : res?.synced
+        ? `Saved project entry for ${formatDateDmy(cleanStartDate)} — synced`
+        : `Saved project entry for ${formatDateDmy(cleanStartDate)} (offline — queued)`
     );
     clearWorkForm();
   };
 
-  const todayDateKey = todayIso();
+  const todayDateKey = snap?.studio_work_date || todayIso();
   const todaySessionsList = (snap?.sessions || []).filter((s) => s.work_date === todayDateKey);
   const firstSessionToday = todaySessionsList[todaySessionsList.length - 1] || null;
   const firstLoginIso = firstSessionToday?.login_at || '';
@@ -553,6 +557,8 @@ export default function App() {
       ? 'pill-info'
       : snap.tracker_state === 'Idle'
       ? 'pill-warning'
+      : snap.tracker_state === 'Off-Shift' || snap.tracker_state === 'Standby'
+      ? 'pill-neutral'
       : 'pill-info';
 
   const shiftTargetSec = 9 * 3600;

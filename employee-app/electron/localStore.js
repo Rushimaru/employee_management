@@ -174,6 +174,14 @@ class LocalEmployeeStore {
     return this.state.sync_queue.length;
   }
 
+  getPendingMetadataCount() {
+    return this.state.sync_queue.filter((q) => q.entity_type !== 'screenshot').length;
+  }
+
+  getPendingScreenshotCount() {
+    return this.state.sync_queue.filter((q) => q.entity_type === 'screenshot').length;
+  }
+
   recoverUnclosedSessions(employeeId) {
     let recovered = 0;
     const recoveredDates = new Set();

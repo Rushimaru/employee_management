@@ -160,6 +160,17 @@ function sanitizeUsername(username) {
   return cleaned || 'unknown_user';
 }
 
+function parseTimeMinutes(hhmm) {
+  const m = String(hhmm || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return null;
+  const h = Number(m[1]);
+  const min = Number(m[2]);
+  if (!Number.isInteger(h) || !Number.isInteger(min) || h < 0 || h > 23 || min < 0 || min > 59) {
+    return null;
+  }
+  return h * 60 + min;
+}
+
 function nowIsoSeconds(ms = getTrustedNowMs()) {
   const t = getTrustedParts(ms);
   return `${t.year}-${t.month}-${t.day}T${t.hour}:${t.minute}:${t.second}`;
@@ -168,6 +179,32 @@ function nowIsoSeconds(ms = getTrustedNowMs()) {
 function todayDateStr(ms = getTrustedNowMs()) {
   const t = getTrustedParts(ms);
   return `${t.year}-${t.month}-${t.day}`;
+}
+
+function getStudioWorkDate(ms = getTrustedNowMs(), shiftStartTime = DEFAULT_POLICY.shift_start_time) {
+  const t = getTrustedParts(ms);
+  const startM =
+    parseTimeMinutes(shiftStartTime) ?? parseTimeMinutes(DEFAULT_POLICY.shift_start_time) ?? 570;
+  const curM = t.hourNum * 60 + t.minuteNum;
+  if (curM < startM) {
+    const prev = new Date(Date.UTC(Number(t.year), Number(t.month) - 1, Number(t.day) - 1));
+    return `${prev.getUTCFullYear()}-${String(prev.getUTCMonth() + 1).padStart(2, '0')}-${String(prev.getUTCDate()).padStart(2, '0')}`;
+  }
+  return `${t.year}-${t.month}-${t.day}`;
+}
+
+function isInOvernightWindow(policy = DEFAULT_POLICY, ms = getTrustedNowMs()) {
+  const startM =
+    parseTimeMinutes(policy?.shift_start_time) ?? parseTimeMinutes(DEFAULT_POLICY.shift_start_time) ?? 570;
+  const cutoffM =
+    parseTimeMinutes(policy?.shift_cutoff_time) ?? parseTimeMinutes(DEFAULT_POLICY.shift_cutoff_time) ?? 1140;
+  if (startM === cutoffM) return false;
+  const t = getTrustedParts(ms);
+  const curM = t.hourNum * 60 + t.minuteNum;
+  if (startM < cutoffM) {
+    return curM >= cutoffM || curM < startM;
+  }
+  return curM >= cutoffM && curM < startM;
 }
 
 function formatDurationHms(seconds) {
@@ -193,8 +230,11 @@ module.exports = {
   getTrustedNowMs,
   getTrustedClockOffsetMs,
   getTrustedParts,
+  parseTimeMinutes,
   sanitizeUsername,
   nowIsoSeconds,
   todayDateStr,
+  getStudioWorkDate,
+  isInOvernightWindow,
   formatDurationHms,
 };
