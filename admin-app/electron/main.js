@@ -78,7 +78,7 @@ async function apiJson(endpoint, { method = 'GET', body = null, serverUrl = null
   }
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15000);
+  const timer = setTimeout(() => controller.abort(), 45000);
   try {
     const res = await fetch(`${baseUrl}${endpoint}`, {
       method,
@@ -147,6 +147,28 @@ function formatDateDmyFolder(workDate) {
     return `${m[3]}-${m[2]}-${m[1]}`;
   }
   return sanitizeFolderSegment(workDate, 'Unknown-Date');
+}
+
+function studioTodayIso() {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).formatToParts(new Date());
+    const map = {};
+    for (const p of parts) {
+      if (p.type !== 'literal') map[p.type] = p.value;
+    }
+    if (map.year && map.month && map.day) {
+      return `${map.year}-${map.month}-${map.day}`;
+    }
+  } catch {
+    // Fallback to local date
+  }
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
 function createWindow() {
@@ -226,11 +248,32 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle('admin:fetch-dashboard', async () => {
+    const today = studioTodayIso();
+    const fetchScreenshotsSafe = async () => {
+      try {
+        return await apiJson('/api/admin/screenshots');
+      } catch (err) {
+        if (err?.status === 500 || err?.name === 'AbortError') {
+          return apiJson(`/api/admin/screenshots?work_date=${encodeURIComponent(today)}`);
+        }
+        throw err;
+      }
+    };
+    const fetchSessionsSafe = async () => {
+      try {
+        return await apiJson('/api/admin/sessions');
+      } catch (err) {
+        if (err?.status === 500 || err?.name === 'AbortError') {
+          return apiJson(`/api/admin/sessions?work_date=${encodeURIComponent(today)}`);
+        }
+        throw err;
+      }
+    };
     const [reqRes, recRes, sessRes, shotRes, policyRes] = await Promise.all([
       apiJson('/api/admin/requests'),
       apiJson('/api/admin/records'),
-      apiJson('/api/admin/sessions'),
-      apiJson('/api/admin/screenshots'),
+      fetchSessionsSafe(),
+      fetchScreenshotsSafe(),
       apiJson('/api/admin/policy'),
     ]);
     return {

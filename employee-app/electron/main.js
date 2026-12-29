@@ -21,6 +21,7 @@ const {
   getStudioTimeZone,
   getStudioWorkDate,
   getTrustedClockOffsetMs,
+  getTrustedNowMs,
   getTrustedParts,
   isClockAnchored,
   isInOvernightWindow,

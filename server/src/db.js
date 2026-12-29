@@ -48,13 +48,22 @@ export class MongoDatabase {
     await Promise.all([
       this.employees.createIndex({ employee_id: 1 }, { unique: true }),
       this.employees.createIndex({ pc_id: 1 }, { unique: true }),
+      this.employees.createIndex({ name: 1 }),
       this.sessions.createIndex({ session_id: 1 }, { unique: true }),
       this.sessions.createIndex({ employee_id: 1, work_date: 1 }),
+      this.sessions.createIndex({ login_at: -1 }),
+      this.sessions.createIndex({ work_date: -1, login_at: -1 }),
+      this.sessions.createIndex({ employee_id: 1, login_at: -1 }),
       this.activityDaily.createIndex({ employee_id: 1, work_date: 1 }, { unique: true }),
+      this.activityDaily.createIndex({ work_date: -1, employee_name: 1 }),
       this.workRecords.createIndex({ record_id: 1 }, { unique: true }),
       this.workRecords.createIndex({ employee_id: 1, work_date: 1 }),
+      this.workRecords.createIndex({ work_date: -1, employee_name: 1 }),
       this.workScreenshots.createIndex({ screenshot_id: 1 }, { unique: true }),
       this.workScreenshots.createIndex({ employee_id: 1, work_date: 1 }),
+      this.workScreenshots.createIndex({ captured_at: -1 }),
+      this.workScreenshots.createIndex({ work_date: -1, captured_at: -1 }),
+      this.workScreenshots.createIndex({ employee_id: 1, captured_at: -1 }),
     ]);
   }
 

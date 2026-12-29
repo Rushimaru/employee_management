@@ -1191,8 +1191,21 @@ export default function App() {
     try {
       const list = await api.listScreenshots({ workDate: String(dateVal || '').trim(), employeeId: empIdVal || '' });
       setScreenshots(list);
+      if (Array.isArray(list) && list.length > 0) {
+        setAllScreenshots((prev) => {
+          const map = new Map(prev.map((s) => [s.screenshot_id, s]));
+          for (const item of list) {
+            if (item?.screenshot_id) map.set(item.screenshot_id, item);
+          }
+          return Array.from(map.values()).sort((a, b) =>
+            String(b.captured_at || '').localeCompare(String(a.captured_at || ''))
+          );
+        });
+      }
     } catch (err) {
-      showToast(err.message, true);
+      if (err?.status === 401 || isAdminAuthErrorMsg(err?.message)) {
+        showToast(err.message, true);
+      }
     }
   };
 
